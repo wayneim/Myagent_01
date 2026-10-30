@@ -151,7 +151,7 @@ class WriteFileTool(Tool):
 
 def _execute_change(call_id: str, kind: str, arguments: dict[str, Any], context: ExecutionContext, schema: dict) -> ToolResult:
     try:
-        Draft202012Validator(schema).validate(arguments)
+        Draft202012Validator(schema).validate(arguments)    # 校验参数
         path = resolve_edit_path(context, arguments["path"])
         validate_parent(path)
         original = snapshot(path)

@@ -65,19 +65,23 @@ def snapshot(path: Path) -> bytes | None:
     except FileNotFoundError:
         return None
 
-
+"""
+检查路径是否在工作区内、是否涉及敏感路径，以及别名实际目标的编辑权限。
+"""
 def resolve_edit_path(context: ExecutionContext, value: str, *, authorize_alias: bool = True) -> Path:
     resolver = context.workspace_resolver or WorkspaceResolver(Path(context.workspace))
     path = resolver.resolve(value)
     # ToolExecutor authorizes the declared path. A resolved alias must not bypass
     # a deny rule on the actual target (including links inside the workspace).
-    if authorize_alias and path != resolver.root / value:
+    if authorize_alias and path != resolver.root / value:   # 对别名做权限校验（比如value为软链接）
         resource = str(path.relative_to(resolver.root))
         if not context.permission_engine.check("edit", resource):
             raise ValueError(f"Permission denied: {resource}")
     return path
 
-
+"""
+检查已有的父路径是否确实为目录(如a.txt/b.txt不合法)
+"""
 def validate_parent(path: Path) -> None:
     for parent in path.parents:
         if parent.exists() and not parent.is_dir():
@@ -107,13 +111,13 @@ def check_unchanged(change: FileChange) -> None:
 
 def commit_change(change: FileChange) -> bool:
     """Recheck immediately before replacement; external writers are not locked."""
-    check_unchanged(change)
+    check_unchanged(change) # 再检查防止变化
     if change.content == change.original:
         return False
     change.path.parent.mkdir(parents=True, exist_ok=True)
     temporary: Path | None = None
     try:
-        with tempfile.NamedTemporaryFile(
+        with tempfile.NamedTemporaryFile(   # 创建临时文件
             mode="wb", dir=change.path.parent,
             prefix=f".{change.path.name}.", suffix=".myagent.tmp", delete=False,
         ) as stream:
