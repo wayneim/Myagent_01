@@ -6,6 +6,7 @@ import platform
 import stat
 
 from .security.permissions import PermissionEngine
+from .security.file_access import FileAccess
 from .security.workspace import WorkspaceResolver
 
 
@@ -29,15 +30,11 @@ def load_project_instructions(
     if max_bytes < 1:
         raise ValueError("Project instruction byte limit must be positive")
     name = "AGENTS.md"         # 1. 入口文件，需要在根目录下
-    if not permissions.check("read", name):
-        raise ValueError("Permission denied reading project instructions: AGENTS.md")
+    access = FileAccess(resolver, permissions)
     try:
-        path = resolver.resolve(name)   # 2. 解析出实际位置（如果是软连接则解析真实文件位置）
+        path = access.resolve("read", name)
     except (OSError, RuntimeError) as exc:
         raise ValueError("Cannot resolve project instructions: AGENTS.md") from exc
-    target_resource = str(path.relative_to(resolver.root))
-    if target_resource != name and not permissions.check("read", target_resource):  # 3. 如果真实文件在其他位置，则需要同样检查读取权限
-        raise ValueError("Permission denied reading the project instruction target")
     try:
         try:
             file_stat = path.stat() # 4. 向操作系统获取文件的元信息（文件大小、最后修改时间、文件类型和权限位）
@@ -47,7 +44,7 @@ def load_project_instructions(
             return None # 没有AGENTS.md文件，返回None继续（项目指令可选）
         if not stat.S_ISREG(file_stat.st_mode): # 5. 判断是否为普通文件
             raise ValueError("Project instructions must be a regular file: AGENTS.md")
-        with path.open("rb") as source:
+        with access.resolve("read", name).open("rb") as source:
             content = source.read(max_bytes + 1)
     except OSError as exc:
         raise ValueError("Cannot read project instructions: AGENTS.md") from exc

@@ -4,9 +4,12 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from myagent.protocol import ToolResult
+from myagent.security.file_access import FileAccess
+from myagent.security.workspace import WorkspaceResolver
 
 
 @dataclass(frozen=True)
@@ -29,6 +32,15 @@ class ExecutionContext:
     max_search_files: int = 1_000
     max_search_results: int = 200
     max_search_file_bytes: int = 2_000_000
+    file_access: FileAccess | None = None  # Per-call authorization, supplied by ToolExecutor.
+
+
+def file_access_for(context: ExecutionContext) -> FileAccess:
+    """Direct callers get a fresh operation scope; do not cache it on shared context."""
+    if context.file_access is not None:
+        return context.file_access
+    resolver = context.workspace_resolver or WorkspaceResolver(Path(context.workspace))
+    return FileAccess(resolver, context.permission_engine)
 
 
 class Tool(ABC):
@@ -44,3 +56,12 @@ class Tool(ABC):
     def resources(self, arguments: dict[str, Any]) -> list[str]:
         """Compound tools must expose every resource for individual authorization."""
         return [self.resource(arguments)]
+
+    def file_resources(self, arguments: dict[str, Any]) -> list[str] | None:
+        """None uses ordinary resources; concrete file tools opt into path authorization."""
+        return None
+
+
+class FileTool(Tool):
+    def file_resources(self, arguments: dict[str, Any]) -> list[str]:
+        return self.resources(arguments)

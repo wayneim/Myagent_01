@@ -29,6 +29,7 @@ S0 and S1 implement the development environment and a reliable offline single-ag
 - `tools/file_changes.py`, `files.py` and `patch.py`: shared byte snapshots, full-file SHA-256, optional expected_hash (or missing for create-only), same-directory unique temporaries and commit-time rechecks. Patch preflight simulates all operations and commits final content once per file. Preflight failure has zero writes; commit failure reports modified_files without rollback. Later same-file hashes refer to staged content. Omitting expected_hash does not protect against changes since an earlier read.
 - `security/permissions.py`: matching deny wins over allow; among other matching rules the last match wins. CLI approvals remain one-time.
 - `security/workspace.py` and file search tools: enforce workspace/sensitive paths for searches and direct reads; searches also check each matched file's read permission.
+- `security/file_access.py`: operation-scoped authorization checks declared/normalized relative names and explicit restrictions on normalized absolute aliases/targets. Any DENY wins; ASK decisions (both approval and rejection) are reused per action/canonical path only within one call. New aliases still undergo policy checks; a rejected ASK cannot be overridden by an allowed alias in the same call. Rechecks detect target changes visible at check time. FileTool exposes file_resources() (defaulting to resources()); executor scopes authorization for reads/edits/writes/patches, searches authorize each match and retain separate query authorization, and prompt loading uses the same entry point. Direct built-in file execution also checks permissions.
 - `runtime.py`: plan mode exposes inspection tools; build adds editing tools. Local Shell is registered only with explicit opt-in.
 - `prompting.py`: default runtime snapshots root-only workspace AGENTS.md at Agent creation (UTF-8, at most 32 KiB), with workspace/sensitive-path and read-permission checks including link targets. Missing instructions are optional; unsafe, oversized or unreadable instructions fail startup. No parent/nested instruction inheritance yet. Prompt includes actual OS, workspace, mode and local Shell availability/limitations.
 - `cli/repl.py`: followups share a session; :new isolates a new conversation. One-shot failures return nonzero status; JSON mode is one-shot only and defaults to noninteractive approval denial. `--approval-mode interactive` enables one-time terminal approvals on stderr when stdin and stderr are terminals; without a terminal, ASK is denied.
@@ -57,6 +58,12 @@ S0 and S1 implement the development environment and a reliable offline single-ag
 - File-change tests use scratch workspaces, fake providers and injected failures; no real API call or real credential loading.
 - Covered stale hashes, missing/empty files, raw-byte hashes, unique temporaries, cleanup on failure/interruption, preflight zero writes, staged same-file edits, partial commit reports, target permissions and model-visible hash recovery.
 
+## Verified on 2026-10-30
+
+- `venv\Scripts\python.exe -m pytest -q`: **214 passed**, no skipped tests in this environment; pip check, compileall and CLI --help passed.
+- Tests cover relative/absolute/dotted/link target denial, alias denial, per-call/per-action approval boundaries, whole-patch DENY before prompting, link changes during approval, per-file search filtering, instruction loading and custom FileTool names. All are offline and use scratch files/fake approvals.
+- Follow-up regressions cover absolute target/alias DENY rules reached through relative names, explicit absolute ASK, neutral unmatched absolute spellings, cached rejected/missing approvals, rejection through allowed aliases, call/action isolation and DENY checks after a cached approval.
+
 ## Development rules
 
 - Keep Agent dependent on internal protocols/interfaces; no SDK types or provider-specific branches in Core.
@@ -64,7 +71,7 @@ S0 and S1 implement the development environment and a reliable offline single-ag
 - Session is the source of truth. Provider clients may be shared, conversation history may not be hidden in providers.
 - Preserve call_id and protocol-required assistant/result ordering. Cancellation must close declared tool batches.
 - Native tools are the default. Provider-specific text/XML parsing is a separately enabled fallback, never a generic regex scan over model text.
-- All authorization goes through PermissionEngine; compound tools expose every target with resources(). Search results need per-file authorization too.
+- All authorization goes through PermissionEngine; compound tools expose every target with resources(). FileTool uses file_resources() to opt into shared declared/normalized/actual-target authorization. Search results need per-file authorization too. Never persist a FileAccess approval scope across tool calls.
 - All Shell execution goes through SandboxBackend. LocalProcessBackend is unsandboxed; never describe cwd, approval prompts or path filters as OS isolation.
 - Shell is disabled by default. `--allow-unsandboxed-shell` enables local execution with one-time approval for every command.
 - Current local execution has no network enforcement or environment isolation.
@@ -79,6 +86,7 @@ S0 and S1 implement the development environment and a reliable offline single-ag
 - Ctrl+C is normalized by Core, but local subprocess cancellation does not yet guarantee termination of the entire process tree.
 - apply_patch preflights all operations before any writes, then commits each final file sequentially. Commit-time I/O failure or conflict can leave earlier files changed (and directories created); modified_files reports successful replacements. No automatic rollback or multi-file transaction.
 - Expected-hash/snapshot checks are optimistic, not file locks or OS compare-and-swap. External writers can still race between the final check and replacement; absent expected_hash does not detect stale reads from before tool execution.
+- File authorization binds canonical paths, not OS file handles or inode identity. Different hard-link paths are not deduplicated, and path rechecks cannot eliminate every check/use race.
 - Searches skip common generated directories, binary-looking files and oversized grep files, but do not implement full gitignore support or regex CPU timeouts.
 - Per-tool output truncation is not a complete context-management system; large reads and subprocess capture still need work.
 - SDK/default model compatibility requires a separately configured real-provider smoke run.

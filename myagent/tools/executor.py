@@ -8,7 +8,8 @@ from jsonschema import Draft202012Validator, ValidationError
 
 from myagent.protocol import ToolCall, ToolResult
 from myagent.security.permissions import PermissionEngine
-from .base import ExecutionContext
+from .base import ExecutionContext, file_access_for
+from myagent.security.file_access import FileAccessDenied
 from .registry import ToolRegistry
 
 
@@ -26,9 +27,15 @@ class ToolExecutor:
             if tool is None:
                 return self._error(call, "unknown_tool", f"Unknown tool: {call.name}")
             Draft202012Validator(tool.spec.parameters).validate(call.arguments)                                             # 校验参数是否正确（是否有必填参数等）
-            if not all(self.permissions.check(tool.spec.action, resource) for resource in tool.resources(call.arguments)):  # 审批操作合法性，若有一个false则返回deny
+            # Always allocate a new scope, even when the executor/context is reused.
+            context = replace(self.context, permission_engine=self.permissions, file_access=None)
+            context.file_access = file_access_for(context)
+            file_resources = tool.file_resources(call.arguments)
+            if file_resources is not None:
+                context.file_access.authorize_many(tool.spec.action, file_resources)
+            elif not all(self.permissions.check(tool.spec.action, resource) for resource in tool.resources(call.arguments)):
                 return self._error(call, "permission_denied", f"Permission denied: {call.name}")
-            result = tool.execute(call.call_id, call.arguments, self.context)                                               # 执行
+            result = tool.execute(call.call_id, call.arguments, context)
             if not isinstance(result, ToolResult) or result.call_id != call.call_id:
                 raise ValueError("Tool returned an invalid result or mismatched call_id")
             limit = self.context.max_output_chars
@@ -37,6 +44,8 @@ class ToolExecutor:
             return result
         except ValidationError as exc:
             return self._error(call, "invalid_arguments", f"Invalid arguments for {call.name}: {exc.message}")
+        except FileAccessDenied as exc:
+            return self._error(call, "permission_denied", str(exc))
         except Exception as exc:
             # KeyboardInterrupt deliberately propagates so Core can close the tool batch.
             return self._error(call, "execution_error", f"{call.name} failed: {type(exc).__name__}: {exc}")

@@ -3,44 +3,41 @@
 from __future__ import annotations
 
 import re
-from pathlib import Path
 from typing import Any, Iterator
 
 from jsonschema import Draft202012Validator, ValidationError
 
-from .base import ExecutionContext, Tool, ToolSpec
+from .base import ExecutionContext, FileTool, Tool, ToolSpec, file_access_for
 from .file_changes import (
     EDIT_PARAMETERS, WRITE_PARAMETERS, FileChange, FileConflictError,
-    commit_change, content_hash, prepare_content, resolve_edit_path, snapshot, validate_parent,
+    commit_change, content_hash, prepare_content, snapshot, validate_parent,
 )
 from myagent.protocol import ToolResult
-from myagent.security.workspace import WorkspaceResolver
+from myagent.security.file_access import FileAccess, FileAccessDenied, FileTargetChangedError
 
 
-def _resolver(context: ExecutionContext) -> WorkspaceResolver:
-    resolver = getattr(context, "workspace_resolver", None)
-    if resolver is None:
-        resolver = WorkspaceResolver(Path(context.workspace))
-    return resolver
-
-
-def _search_files(context: ExecutionContext, pattern: str) -> Iterator[Path]:
-    resolver = _resolver(context)
+def _search_files(pattern: str, access: FileAccess) -> Iterator[str]:
+    resolver = access.resolver
     for path in resolver.iter_files(pattern):
         # Authorizing the query does not authorize every file it happens to match.
-        if context.permission_engine.check("read", str(path.relative_to(resolver.root))):   # 校验操作资源的权限
-            yield path
+        relative = str(path.relative_to(resolver.root))
+        try:
+            access.resolve("read", relative)
+        except (FileAccessDenied, FileTargetChangedError):
+            continue
+        yield relative
 
 """
 文件读取工具
 """
-class ReadFileTool(Tool):
+class ReadFileTool(FileTool):
     # 类属性赋值
     spec = ToolSpec("read_file", "Read UTF-8 text and return its full-file SHA-256 for expected_hash on edits, even when reading a line range.", {"type": "object", "properties": {"path": {"type": "string"}, "start_line": {"type": "integer"}, "end_line": {"type": "integer"}}, "required": ["path"]}, "read")
 
     def execute(self, call_id: str, arguments: dict[str, Any], context: ExecutionContext) -> ToolResult:
         try:
-            path = _resolver(context).resolve(arguments["path"])
+            access = file_access_for(context)
+            path = access.resolve("read", arguments["path"])
             data = path.read_bytes()
             digest = content_hash(data)
             lines = data.decode("utf-8").splitlines()
@@ -67,11 +64,11 @@ class GlobTool(Tool):
 
     def execute(self, call_id: str, arguments: dict[str, Any], context: ExecutionContext) -> ToolResult:
         try:
-            resolver = _resolver(context)
+            access = file_access_for(context)
             paths: list[str] = []
             size = 0
-            for path in _search_files(context, arguments.get("pattern", "**/*")):
-                relative = str(path.relative_to(resolver.root))
+            for relative in _search_files(arguments.get("pattern", "**/*"), access):
+                access.resolve("read", relative)
                 paths.append(relative)
                 size += len(relative) + 1
                 if len(paths) >= context.max_search_results or size >= context.max_output_chars:
@@ -93,22 +90,23 @@ class GrepTool(Tool):
     def execute(self, call_id: str, arguments: dict[str, Any], context: ExecutionContext) -> ToolResult:
         try:
             expression = re.compile(arguments["pattern"])       # 用于匹配内容
-            resolver = _resolver(context)
+            access = file_access_for(context)
             matches: list[str] = []
             size = 0
-            for index, path in enumerate(_search_files(context, arguments.get("glob", "**/*"))):       # 匹配文件
+            for index, relative in enumerate(_search_files(arguments.get("glob", "**/*"), access)):
                 if index >= context.max_search_files:
                     return ToolResult(call_id, "\n".join(matches), metadata={"truncated": True})
                 try:
+                    path = access.resolve("read", relative)
                     if path.stat().st_size > context.max_search_file_bytes:
                         continue
-                    with path.open("rb") as stream:         # 二进制只读
+                    with access.resolve("read", relative).open("rb") as stream:
                         if b"\x00" in stream.read(8_192):   # TODO 是否有空字节，是则可能为二进制文件，跳过（不准确）
                             continue
-                    with path.open(encoding="utf-8") as stream:
+                    with access.resolve("read", relative).open(encoding="utf-8") as stream:
                         for number, line in enumerate(stream, 1):
                             if expression.search(line):     # 正则搜索内容
-                                match = f"{path.relative_to(resolver.root)}:{number}:{line.rstrip()[:1_000]}"
+                                match = f"{relative}:{number}:{line.rstrip()[:1_000]}"
                                 matches.append(match)
                                 size += len(match) + 1
                                 if len(matches) >= context.max_search_results or size >= context.max_output_chars:
@@ -126,7 +124,7 @@ class GrepTool(Tool):
 """
 文件编辑工具，精确替换文件中唯一匹配的文本
 """
-class EditFileTool(Tool):
+class EditFileTool(FileTool):
     spec = ToolSpec("edit_file", "Replace one unique exact text range. Pass expected_hash from read_file to reject stale edits.", EDIT_PARAMETERS, "edit")
 
     def execute(self, call_id: str, arguments: dict[str, Any], context: ExecutionContext) -> ToolResult:
@@ -139,7 +137,7 @@ class EditFileTool(Tool):
 """
 文件写入工具，创建文件或覆盖已有文件内容
 """
-class WriteFileTool(Tool):
+class WriteFileTool(FileTool):
     spec = ToolSpec("write_file", "Create or replace UTF-8 text. Use expected_hash from read_file for replacement, or 'missing' for create-only.", WRITE_PARAMETERS, "edit")
 
     def execute(self, call_id: str, arguments: dict[str, Any], context: ExecutionContext) -> ToolResult:
@@ -152,13 +150,14 @@ class WriteFileTool(Tool):
 def _execute_change(call_id: str, kind: str, arguments: dict[str, Any], context: ExecutionContext, schema: dict) -> ToolResult:
     try:
         Draft202012Validator(schema).validate(arguments)    # 校验参数
-        path = resolve_edit_path(context, arguments["path"])
+        access = file_access_for(context)
+        path = access.resolve("edit", arguments["path"])
         validate_parent(path)
         original = snapshot(path)
         content = prepare_content(kind, arguments, original)
         change = FileChange(path, original, content)
         # Detect a changed link/path before writing, in addition to content checks.
-        if resolve_edit_path(context, arguments["path"], authorize_alias=False) != path:
+        if access.resolve("edit", arguments["path"]) != path:
             raise FileConflictError("File target changed after preparation")
         changed = commit_change(change)
         digest = content_hash(content)
@@ -167,6 +166,10 @@ def _execute_change(call_id: str, kind: str, arguments: dict[str, Any], context:
             "sha256": digest, "modified_files": [arguments["path"]] if changed else [],
         })
     except (OSError, KeyError, ValueError, ValidationError) as exc:
-        error_kind = "conflict" if isinstance(exc, FileConflictError) else "file_error"
+        error_kind = "file_error"
+        if isinstance(exc, (FileConflictError, FileTargetChangedError)):
+            error_kind = "conflict"
+        elif isinstance(exc, FileAccessDenied):
+            error_kind = "permission_denied"
         reason = exc.message if isinstance(exc, ValidationError) else str(exc)
         return ToolResult(call_id, f"{kind}_file failed: {reason}", True, {"kind": error_kind, "modified_files": []})
