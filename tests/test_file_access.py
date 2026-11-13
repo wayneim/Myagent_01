@@ -280,6 +280,35 @@ def test_new_ask_alias_is_not_autoapproved_by_an_earlier_allow(tmp_path):
     assert len(approvals.calls) == 1
 
 
+def test_earlier_ask_alias_does_not_change_direct_target_policy(tmp_path, monkeypatch):
+    target = tmp_path / "target.txt"
+    target.write_text("public", encoding="utf-8")
+    resolver = WorkspaceResolver(tmp_path)
+    resolve = resolver.resolve
+    # Simulate a link's resolved target even on hosts that cannot create symlinks.
+    monkeypatch.setattr(resolver, "resolve", lambda value: resolve("target.txt" if value == "alias.txt" else value))
+    approvals = Approvals()
+    permissions = policy(PermissionRule("read", "alias.txt", PermissionEffect.ASK), approvals=approvals)
+    access = FileAccess(resolver, permissions)
+
+    evaluated = []
+    evaluate_group = permissions.evaluate_group
+
+    def record_evaluation(action, resources, **kwargs):
+        effect = evaluate_group(action, resources, **kwargs)
+        evaluated.append((list(resources), effect))
+        return effect
+
+    monkeypatch.setattr(permissions, "evaluate_group", record_evaluation)
+    assert access.resolve("read", "alias.txt") == target
+    assert access.resolve("read", "target.txt") == target
+    assert evaluated == [
+        (["alias.txt", "target.txt"], PermissionEffect.ASK),
+        (["target.txt"], PermissionEffect.ALLOW),
+    ]
+    assert len(approvals.calls) == 1
+
+
 def test_read_approval_cannot_be_reused_as_edit_approval(tmp_path):
     approvals = Approvals()
     permissions = PermissionEngine([], approvals)
@@ -341,6 +370,42 @@ def test_absolute_ask_rule_applies_to_relative_access(tmp_path):
     access = FileAccess(WorkspaceResolver(tmp_path), permissions)
     access.resolve("read", "file.txt")
     assert len(approvals.calls) == 1
+
+
+@pytest.mark.parametrize("rule_spelling", ["plain", "dotted", "absolute", "glob"])
+def test_equivalent_file_spellings_share_explicit_allow(tmp_path, rule_spelling):
+    target = tmp_path / "file.txt"
+    pattern = {
+        "plain": "file.txt", "dotted": "./file.txt", "absolute": str(target), "glob": "./*.txt",
+    }[rule_spelling]
+    approvals = Approvals(answer=False)
+    permissions = PermissionEngine([
+        PermissionRule("read", "*", PermissionEffect.ASK),
+        PermissionRule("read", pattern, PermissionEffect.ALLOW),
+    ], approvals)
+    (tmp_path / "sub").mkdir()
+    target.write_text("fixture", encoding="utf-8")
+    for spelling in ("file.txt", "./file.txt", "sub/../file.txt", str(target)):
+        assert FileAccess(WorkspaceResolver(tmp_path), permissions).resolve("read", spelling) == target
+    assert approvals.calls == []
+
+
+def test_normalized_denied_alias_and_allowed_target_are_checked_separately(tmp_path):
+    target = tmp_path / "target.txt"
+    alias = tmp_path / "alias.txt"
+    target.write_text("fixture", encoding="utf-8")
+    link_or_skip(alias, target)
+    approvals = Approvals()
+    permissions = policy(
+        PermissionRule("read", "./alias.txt", PermissionEffect.DENY),
+        PermissionRule("read", str(alias), PermissionEffect.ALLOW),
+        approvals=approvals,
+    )
+    for spelling in ("alias.txt", "./alias.txt", str(alias)):
+        with pytest.raises(FileAccessDenied):
+            FileAccess(WorkspaceResolver(tmp_path), permissions).resolve("read", spelling)
+    assert FileAccess(WorkspaceResolver(tmp_path), permissions).resolve("read", "target.txt") == target
+    assert approvals.calls == []
 
 
 @pytest.mark.parametrize("action", ["read", "edit"])

@@ -25,42 +25,49 @@ class FileTargetChangedError(ValueError):
 
 @dataclass(frozen=True)
 class AuthorizedFile:
-    declared: str
-    path: Path
+    declared: str  # 调用方原样传入的路径字符串，例如 "./alias.txt"。
+    path: Path     # 授权时解析出的目标绝对路径；符号链接会解析到其目标。
 
 
 class FileAccess:
+    """
+    初始化本次操作的路径解析器、权限引擎和授权记录。
+    """
     def __init__(self, resolver: WorkspaceResolver, permissions: PermissionEngine) -> None:
-        self.resolver = resolver
-        self.permissions = permissions
-        self._targets: dict[tuple[str, str], AuthorizedFile] = {}
-        self._ask_decisions: dict[tuple[str, Path], bool] = {}
+        self.resolver = resolver                                   # 解析文件路径，并检查工作区边界和敏感路径。
+        self.permissions = permissions                             # 评估权限规则，必要时请求用户审批。
+        self._targets: dict[tuple[str, str], AuthorizedFile] = {}  # 本次操作内：(操作类别, 原始路径) -> 已授权目标，用于复核。（不存deny的目标）
+        self._ask_decisions: dict[tuple[str, Path], bool] = {}     # 本次操作内：(操作类别, 目标绝对路径) -> 批准或拒绝，同目标别名共享。（存入ask的结果）
 
+    """
+    批量解析并授权文件路径，先检查整批拒绝规则，再处理审批。
+    """
     def authorize_many(self, action: str, values: list[str]) -> None:
         """Resolve the entire batch and reject explicit DENY before any prompt."""
         targets = []
-        for value in values:
-            path = self.resolve(action, value) if (action, value) in self._targets else self.resolver.resolve(value)
+        for value in values:    # 1. 遍历传入的路径，获取目标绝对路径并存入target当中
+            path = self.resolve(action, value) if (action, value) in self._targets else self.resolver.resolve(value)    # 目标绝对路径
             targets.append(AuthorizedFile(value, path))
-        groups: dict[Path, list[str]] = {}
-        for target in targets:
-            groups.setdefault(target.path, []).extend(self._names(action, target))
+        groups: dict[Path, list[str]] = {}   # 存放目标的绝对路径与这次所有指向这个路径的相对路径的映射关系
+        for target in targets:  # 2. 遍历target，以目标路径为key，声明路径为value存入group
+            groups.setdefault(target.path, []).append(self._logical_name(target))
         for path, names in groups.items():
-            # A later-discovered search alias must not discard the policy on an
-            # earlier name of the same target. Only ASK decisions are reused.
-            for (old_action, _), target in self._targets.items():
-                if old_action == action and target.path == path:
-                    names.extend(self._names(action, target))
-            names.append(str(path.relative_to(self.resolver.root)))
-            groups[path] = list(dict.fromkeys(names))
-        effects = {path: self.permissions.evaluate_group(action, names) for path, names in groups.items()}
+            names.append(str(path.relative_to(self.resolver.root))) # 只存入本次声明路径和解析后的实际目标（均为相对路径）
+            groups[path] = list(dict.fromkeys(names))   # fromkeys转字典{key:none}
+        root = self.resolver.root
+        effects = {
+            path: self.permissions.evaluate_group(action, names, workspace_root=root)
+            for path, names in groups.items()
+        }
         for path, effect in effects.items():
             if effect is PermissionEffect.DENY:
-                raise FileAccessDenied(f"Permission denied: {action} {self._display(path, groups[path])}")
+                raise FileAccessDenied(f"Permission denied: {action} {self._display(path, groups[path])}")  # apply_patch需要全部目标都校验通过，否则deny，这是工具性质
         for path, effect in effects.items():
             key = (action, path)
             if effect is PermissionEffect.ASK and key not in self._ask_decisions:
-                self._ask_decisions[key] = bool(self.permissions.check_group(action, groups[path], self._display(path, groups[path])))
+                self._ask_decisions[key] = self.permissions.request_approval(
+                    action, self._display(path, groups[path]),
+                )
             # A rejection also applies when a later alias would otherwise ALLOW
             # this path. It expires with this FileAccess, not with the session.
             if self._ask_decisions.get(key) is False:
@@ -68,6 +75,9 @@ class FileAccess:
         for target in targets:
             self._targets[(action, target.declared)] = target
 
+    """
+    按需授权并复核当前目标，返回已授权的目标路径。
+    """
     def resolve(self, action: str, value: str) -> Path:
         """Authorize new names, or recheck an approved name without reprompting."""
         if (action, value) not in self._targets:
@@ -81,29 +91,21 @@ class FileAccess:
             raise FileTargetChangedError(f"Authorized file target changed: {value}")
         return target.path
 
+    """
+    为审批或错误提示格式化文件别名与目标路径。
+    """
     def _display(self, path: Path, names: list[str]) -> str:
         canonical = str(path.relative_to(self.resolver.root))
         aliases = [name for name in names if name != canonical]
         return f"{', '.join(aliases)} -> {canonical}" if aliases else canonical
 
-    def _names(self, action: str, target: AuthorizedFile) -> list[str]:
-        names = [target.declared]
-        # Also check the workspace-relative spelling of an absolute or dotted
-        # alias, before following links, so './alias' cannot bypass DENY alias.
+    """
+    规范化声明路径但不跟随链接；实际目标由外层单独加入分组。
+    """
+    def _logical_name(self, target: AuthorizedFile) -> str:
+        # 整理调用方写的路径，保留链接名；target.path 才是解析链接后的实际目标。
         logical = Path(os.path.abspath(self.resolver.root / target.declared))
         try:
-            names.append(str(logical.relative_to(self.resolver.root)))
+            return str(logical.relative_to(self.resolver.root))
         except ValueError:
-            pass
-        # Absolute rules must apply even when callers use relative names. An
-        # unmatched equivalent spelling is neutral, rather than an extra ASK.
-        # Do not clutter prompts with an absolute ASK already required by the
-        # declared/relative names; explicit absolute DENY must always participate.
-        base_effect = self.permissions.evaluate_group(action, [*names, str(target.path.relative_to(self.resolver.root))])
-        for absolute in dict.fromkeys((str(logical), str(target.path))):
-            restriction = self.permissions.evaluate(action, absolute, default=PermissionEffect.ALLOW)
-            if restriction is PermissionEffect.DENY or (
-                restriction is PermissionEffect.ASK and base_effect is PermissionEffect.ALLOW
-            ):
-                names.append(absolute)
-        return names
+            return str(logical)

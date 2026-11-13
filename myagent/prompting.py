@@ -32,7 +32,7 @@ def load_project_instructions(
     name = "AGENTS.md"         # 1. 入口文件，需要在根目录下
     access = FileAccess(resolver, permissions)
     try:
-        path = access.resolve("read", name)
+        path = access.resolve("read", name) # 获取目标路径
     except (OSError, RuntimeError) as exc:
         raise ValueError("Cannot resolve project instructions: AGENTS.md") from exc
     try:
@@ -67,7 +67,7 @@ def build_system_prompt(
     local_shell_enabled: bool,
 ) -> str:
     """Snapshot the root instructions and actual capabilities once at agent startup."""
-    if mode not in {"plan", "build"}:
+    if mode not in {"plan", "build"}:   # TODO 写成enums会不会更方便扩展模式
         raise ValueError(f"Unsupported mode: {mode}")
     if local_shell_enabled and mode != "build":
         raise ValueError("Local shell cannot be enabled in plan mode")

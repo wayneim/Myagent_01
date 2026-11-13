@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import io
+import os
 import re
 from typing import Any, Iterator
 
@@ -15,17 +17,18 @@ from .file_changes import (
 from myagent.protocol import ToolResult
 from myagent.security.file_access import FileAccess, FileAccessDenied, FileTargetChangedError
 
-
+"""
+根据通配符找文件，校验权限，并返回相对路径
+"""
 def _search_files(pattern: str, access: FileAccess) -> Iterator[str]:
     resolver = access.resolver
-    for path in resolver.iter_files(pattern):
-        # Authorizing the query does not authorize every file it happens to match.
+    for path in resolver.iter_files(pattern):   # 按 pattern 找候选文件
         relative = str(path.relative_to(resolver.root))
         try:
-            access.resolve("read", relative)
+            access.resolve("read", relative)    # 检查读取权限
         except (FileAccessDenied, FileTargetChangedError):
             continue
-        yield relative
+        yield relative                          # 返回相对路径
 
 """
 文件读取工具
@@ -68,7 +71,6 @@ class GlobTool(Tool):
             paths: list[str] = []
             size = 0
             for relative in _search_files(arguments.get("pattern", "**/*"), access):
-                access.resolve("read", relative)
                 paths.append(relative)
                 size += len(relative) + 1
                 if len(paths) >= context.max_search_results or size >= context.max_output_chars:
@@ -97,20 +99,21 @@ class GrepTool(Tool):
                 if index >= context.max_search_files:
                     return ToolResult(call_id, "\n".join(matches), metadata={"truncated": True})
                 try:
-                    path = access.resolve("read", relative)
-                    if path.stat().st_size > context.max_search_file_bytes:
-                        continue
-                    with access.resolve("read", relative).open("rb") as stream:
-                        if b"\x00" in stream.read(8_192):   # TODO 是否有空字节，是则可能为二进制文件，跳过（不准确）
+                    path = access.resolve("read", relative) # 获取实际目标路径
+                    with path.open("rb") as raw:
+                        if os.fstat(raw.fileno()).st_size > context.max_search_file_bytes:  # fileno获取文件描述符（数字编码），fstat获取文件元信息（通过fd访问，stat是通过路径访问）
                             continue
-                    with access.resolve("read", relative).open(encoding="utf-8") as stream:
-                        for number, line in enumerate(stream, 1):
-                            if expression.search(line):     # 正则搜索内容
-                                match = f"{relative}:{number}:{line.rstrip()[:1_000]}"
-                                matches.append(match)
-                                size += len(match) + 1
-                                if len(matches) >= context.max_search_results or size >= context.max_output_chars:
-                                    return ToolResult(call_id, "\n".join(matches)[: context.max_output_chars], metadata={"truncated": True})
+                        if b"\x00" in raw.read(8_192):   # TODO 是否有空字节，是则可能为二进制文件，跳过（不准确）
+                            continue
+                        raw.seek(0) # 指针挪到文件开头
+                        with io.TextIOWrapper(raw, encoding="utf-8") as stream:
+                            for number, line in enumerate(stream, 1):
+                                if expression.search(line):     # 正则搜索内容
+                                    match = f"{relative}:{number}:{line.rstrip()[:1_000]}"
+                                    matches.append(match)
+                                    size += len(match) + 1
+                                    if len(matches) >= context.max_search_results or size >= context.max_output_chars:
+                                        return ToolResult(call_id, "\n".join(matches)[: context.max_output_chars], metadata={"truncated": True})
                 except (OSError, UnicodeDecodeError):
                     continue
             return ToolResult(call_id, "\n".join(matches))
@@ -157,8 +160,7 @@ def _execute_change(call_id: str, kind: str, arguments: dict[str, Any], context:
         content = prepare_content(kind, arguments, original)
         change = FileChange(path, original, content)
         # Detect a changed link/path before writing, in addition to content checks.
-        if access.resolve("edit", arguments["path"]) != path:
-            raise FileConflictError("File target changed after preparation")
+        access.resolve("edit", arguments["path"])
         changed = commit_change(change)
         digest = content_hash(content)
         verb = ("Updated" if kind == "edit" else "Wrote") if changed else "Unchanged"

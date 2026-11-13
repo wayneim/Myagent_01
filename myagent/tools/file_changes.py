@@ -88,11 +88,11 @@ def prepare_content(kind: str, arguments: dict[str, Any], current: bytes | None)
 
 
 def check_unchanged(change: FileChange) -> None:
-    if snapshot(change.path) != change.original:
+    if snapshot(change.path) != change.original:    # TODO 直接用文件内容对比会不会太慢了？
         raise FileConflictError(f"Content conflict for {change.path.name}: file changed after preparation")
 
 
-def commit_change(change: FileChange) -> bool:
+def commit_change(change: FileChange) -> bool:  # TODO 加锁会不会更好？
     """Recheck immediately before replacement; external writers are not locked."""
     check_unchanged(change) # 再检查防止变化
     if change.content == change.original:
@@ -100,18 +100,18 @@ def commit_change(change: FileChange) -> bool:
     change.path.parent.mkdir(parents=True, exist_ok=True)
     temporary: Path | None = None
     try:
-        with tempfile.NamedTemporaryFile(   # 创建临时文件
+        with tempfile.NamedTemporaryFile(   # 创建临时文件（会在中间加一段随机字符）
             mode="wb", dir=change.path.parent,
             prefix=f".{change.path.name}.", suffix=".myagent.tmp", delete=False,
         ) as stream:
-            temporary = Path(stream.name)
+            temporary = Path(stream.name)   # 临时文件的路径
             stream.write(change.content)
         # Closing first is required for replacement on Windows. Recheck after
         # temporary output as another editor may have changed the target meanwhile.
         check_unchanged(change)
-        temporary.replace(change.path)
+        temporary.replace(change.path)  # 将临时文件移动并覆盖目标文件
         temporary = None
     finally:
-        if temporary is not None:
+        if temporary is not None:   # 如果replace失败就需要清理临时文件
             temporary.unlink(missing_ok=True)
     return True
