@@ -9,26 +9,31 @@ from jsonschema import Draft202012Validator, ValidationError
 
 from .base import ExecutionContext, FileTool, ToolSpec, file_access_for
 from .file_changes import (
-    EDIT_PARAMETERS, WRITE_PARAMETERS, FileChange, FileConflictError,
-    check_unchanged, commit_change, content_hash, prepare_content,
+    EDIT_PARAMETERS, EXPECTED_HASH_SCHEMA, WRITE_PARAMETERS, FileChange, FileConflictError,
+    apply_content, check_expected_hash, check_unchanged, commit_change, content_hash,
     snapshot, validate_parent,
 )
 from myagent.protocol import ToolResult
 from myagent.security.file_access import FileAccess, FileAccessDenied, FileTargetChangedError
 
 
-"""
-补丁工具，先在内存顺序模拟全部操作，再按文件提交；预检失败零写入，提交失败不回滚
-"""
+_PATCH_EXPECTED_HASH = {
+    **EXPECTED_HASH_SCHEMA,
+    "description": "Expected SHA-256 of the file before any operation in this patch, or 'missing' if it did not exist. Reuse the same initial hash for later operations on the same file.",
+}
+
+
 class ApplyPatchTool(FileTool):
+    """先在内存顺序模拟全部操作，再按文件提交；预检失败零写入，提交失败不回滚。"""
+
     # kind/path/content or old_string/new_string are described and validated before reads.
-    spec = ToolSpec("apply_patch", "Preflight all operations in memory, then commit each final file once. Same-file operations see earlier staged results; expected_hash refers to that staged version. Commit failure may leave reported earlier files changed; no rollback.", {
+    spec = ToolSpec("apply_patch", "Preflight all operations in memory, then commit each final file once. Same-file operations see earlier staged results, but expected_hash always refers to the initial disk snapshot. Commit failure may leave reported earlier files changed; no rollback.", {
         "type": "object",
         "properties": {"operations": {
             "type": "array", "minItems": 1,
             "items": {"oneOf": [
-                {**EDIT_PARAMETERS, "properties": {**EDIT_PARAMETERS["properties"], "kind": {"const": "edit"}}, "required": ["kind", *EDIT_PARAMETERS["required"]]},
-                {**WRITE_PARAMETERS, "properties": {**WRITE_PARAMETERS["properties"], "kind": {"const": "write"}}, "required": ["kind", *WRITE_PARAMETERS["required"]]},
+                {**EDIT_PARAMETERS, "properties": {**EDIT_PARAMETERS["properties"], "kind": {"const": "edit"}, "expected_hash": _PATCH_EXPECTED_HASH}, "required": ["kind", *EDIT_PARAMETERS["required"]]},
+                {**WRITE_PARAMETERS, "properties": {**WRITE_PARAMETERS["properties"], "kind": {"const": "write"}, "expected_hash": _PATCH_EXPECTED_HASH}, "required": ["kind", *WRITE_PARAMETERS["required"]]},
             ]},
         }},
         "required": ["operations"], "additionalProperties": False,
@@ -38,8 +43,8 @@ class ApplyPatchTool(FileTool):
         phase = "preflight"
         modified: list[str] = []
         current_file: str | None = None
-        changes: dict[Path, FileChange] = {}
-        aliases: dict[str, Path] = {}
+        changes: dict[Path, FileChange] = {}    # 实际路径-最终修改对应表
+        aliases: dict[str, Path] = {}           # 声明路径-实际路径对应表
         try:
             Draft202012Validator(self.spec.parameters).validate(arguments)
             operations = arguments["operations"]
@@ -54,18 +59,20 @@ class ApplyPatchTool(FileTool):
                 validate_parent(path)
                 aliases[current_file] = path
                 previous = changes.get(path)
-                original = snapshot(path) if previous is None else previous.content
-                content = prepare_content(operation["kind"], operation, original)
-                changes[path] = FileChange(path, original if previous is None else previous.original, content)
+                baseline = snapshot(path) if previous is None else previous.original    # 同个文件只与最初传入的内容比较
+                current = baseline if previous is None else previous.content
+                check_expected_hash(operation, baseline)
+                content = apply_content(operation["kind"], operation, current)          # 按照新内容进行逐步更新
+                changes[path] = FileChange(path, baseline, content)
             # A planned file cannot also be a parent directory of another target.
             for path in changes:
-                if any(parent in changes for parent in path.parents):
-                    current_file = str(path.relative_to(root))
-                    raise ValueError(f"Patch targets conflict as file and directory: {path.relative_to(root)}")
+                if any(parent in changes for parent in path.parents):   # 补丁是否把同一个路径既当成文件，又当成目录
+                    current_file = str(path.relative_to(root))          # 记录当前文件，给except用
+                    raise ValueError(f"Patch targets conflict as file and directory: {current_file}")
             for path, change in changes.items():
                 current_file = str(path.relative_to(root))
-                self._check_targets(access, {name: target for name, target in aliases.items() if target == path})
-                check_unchanged(change)
+                self._check_targets(access, {name: target for name, target in aliases.items() if target == path})   # 检查路径是否发生变化
+                check_unchanged(change) # 检查内容是否发生变化
             phase = "commit"
             hashes = {}
             for path, change in changes.items():

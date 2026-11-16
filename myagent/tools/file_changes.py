@@ -71,10 +71,18 @@ def validate_parent(path: Path) -> None:
             raise ValueError(f"File parent is not a directory: {parent}")
 
 
-def prepare_content(kind: str, arguments: dict[str, Any], current: bytes | None) -> bytes:
+def check_expected_hash(arguments: dict[str, Any], baseline: bytes | None) -> None:
     expected = arguments.get("expected_hash")
-    if expected is not None and expected.lower() != content_hash(current):
+    if expected is not None and expected.lower() != content_hash(baseline):
         raise FileConflictError(f"Content conflict for {arguments['path']}: expected_hash does not match; read the file again")
+
+
+def prepare_content(kind: str, arguments: dict[str, Any], current: bytes | None) -> bytes:
+    check_expected_hash(arguments, current)
+    return apply_content(kind, arguments, current)
+
+
+def apply_content(kind: str, arguments: dict[str, Any], current: bytes | None) -> bytes:
     if kind == "write":
         return arguments["content"].encode("utf-8")
     if current is None:

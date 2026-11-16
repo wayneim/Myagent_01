@@ -106,7 +106,7 @@ class GrepTool(Tool):
                         if b"\x00" in raw.read(8_192):   # TODO 是否有空字节，是则可能为二进制文件，跳过（不准确）
                             continue
                         raw.seek(0) # 指针挪到文件开头
-                        with io.TextIOWrapper(raw, encoding="utf-8") as stream:
+                        with io.TextIOWrapper(raw, encoding="utf-8") as stream: # 二进制流转文本流
                             for number, line in enumerate(stream, 1):
                                 if expression.search(line):     # 正则搜索内容
                                     match = f"{relative}:{number}:{line.rstrip()[:1_000]}"

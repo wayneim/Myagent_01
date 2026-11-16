@@ -196,7 +196,11 @@ def test_patch_detects_planned_file_directory_conflict_before_writes(tmp_path):
     assert list(tmp_path.iterdir()) == []
 
 
-def test_same_file_operations_use_staged_hash_and_commit_only_final_content(tmp_path, monkeypatch):
+@pytest.mark.parametrize("initial", [None, b"old"])
+def test_same_file_operations_share_baseline_hash_and_commit_only_final_content(tmp_path, monkeypatch, initial):
+    if initial is not None:
+        (tmp_path / "file.txt").write_bytes(initial)
+    expected = "missing" if initial is None else digest(initial)
     real_replace = Path.replace
     written = []
 
@@ -206,8 +210,8 @@ def test_same_file_operations_use_staged_hash_and_commit_only_final_content(tmp_
 
     monkeypatch.setattr(Path, "replace", record)
     result = ApplyPatchTool().execute("patch", {"operations": [
-        {"kind": "write", "path": "file.txt", "content": "one", "expected_hash": "missing"},
-        {"kind": "edit", "path": "file.txt", "old_string": "one", "new_string": "two", "expected_hash": digest(b"one")},
+        {"kind": "write", "path": "file.txt", "content": "one", "expected_hash": expected},
+        {"kind": "edit", "path": "file.txt", "old_string": "one", "new_string": "two", "expected_hash": expected},
     ]}, context(tmp_path))
     assert not result.is_error
     assert written == [b"two"]
@@ -216,29 +220,33 @@ def test_same_file_operations_use_staged_hash_and_commit_only_final_content(tmp_
     assert result.metadata["hashes"]["file.txt"] == digest(b"two")
 
 
-def test_second_operation_cannot_use_hash_from_before_first_staged_edit(tmp_path):
+def test_staged_hash_is_rejected_and_entire_patch_writes_nothing(tmp_path):
     (tmp_path / "file.txt").write_bytes(b"old")
     original_hash = digest(b"old")
     result = ApplyPatchTool().execute("patch", {"operations": [
+        {"kind": "write", "path": "other.txt", "content": "prepared"},
         {"kind": "edit", "path": "file.txt", "old_string": "old", "new_string": "one", "expected_hash": original_hash},
-        {"kind": "edit", "path": "file.txt", "old_string": "one", "new_string": "two", "expected_hash": original_hash},
+        {"kind": "edit", "path": "file.txt", "old_string": "one", "new_string": "two", "expected_hash": digest(b"one")},
     ]}, context(tmp_path))
     assert result.is_error and result.metadata["phase"] == "preflight"
+    assert result.metadata["kind"] == "conflict"
+    assert result.metadata["modified_files"] == []
     assert (tmp_path / "file.txt").read_bytes() == b"old"
+    assert not (tmp_path / "other.txt").exists()
 
 
 def test_external_change_during_preflight_stops_all_tool_writes(tmp_path, monkeypatch):
     path = tmp_path / "file.txt"
     path.write_bytes(b"old")
-    real_prepare = patch_module.prepare_content
+    real_apply = patch_module.apply_content
 
     def mutate(kind, arguments, current):
-        updated = real_prepare(kind, arguments, current)
+        updated = real_apply(kind, arguments, current)
         if arguments["path"] == "new/last.txt":
             path.write_bytes(b"external change")
         return updated
 
-    monkeypatch.setattr(patch_module, "prepare_content", mutate)
+    monkeypatch.setattr(patch_module, "apply_content", mutate)
     result = ApplyPatchTool().execute("patch", {"operations": [
         {"kind": "write", "path": "file.txt", "content": "new"},
         {"kind": "write", "path": "new/last.txt", "content": "last"},
@@ -311,15 +319,15 @@ def test_patch_rejects_alias_retargeted_during_same_file_operations(tmp_path, mo
         link.symlink_to(tmp_path / "one.txt")
     except OSError:
         pytest.skip("Creating symbolic links requires Windows privileges")
-    real_prepare = patch_module.prepare_content
+    real_apply = patch_module.apply_content
 
     def retarget(kind, arguments, current):
-        updated = real_prepare(kind, arguments, current)
+        updated = real_apply(kind, arguments, current)
         link.unlink()
         link.symlink_to(tmp_path / "two.txt")
         return updated
 
-    monkeypatch.setattr(patch_module, "prepare_content", retarget)
+    monkeypatch.setattr(patch_module, "apply_content", retarget)
     result = ApplyPatchTool().execute("patch", {"operations": [
         {"kind": "write", "path": "alias.txt", "content": "first"},
         {"kind": "write", "path": "alias.txt", "content": "second"},
