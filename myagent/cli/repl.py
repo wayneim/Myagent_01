@@ -23,6 +23,22 @@ def _print_event(event: AgentEvent) -> None:
         print(f"[tool result] {event.data['content']}")
     elif event.type in {EventType.ERROR, EventType.TASK_CANCELLED}:
         print(f"[error] {event.data['message']}")
+    changes = event.data.get("git_changes")
+    if changes is not None:
+        print("[Git 变更]")
+        for label, key in (
+            ("任务前已有改动", "preexisting"),
+            ("运行期间观察到的变化", "changed_during_run"),
+            ("文件工具确认写入", "agent_written"),
+        ):
+            paths = changes[key]
+            if changes["status"] == "unavailable" and not paths:
+                continue
+            print(f"  {label}：{len(paths)} 项" if paths else f"  {label}：无")
+            for path in paths:
+                print(f"    {path!r}")
+        if changes["reason"]:
+            print(f"  {changes['reason']}")
 
 
 def _approval_handler(mode: str, json_events: bool) -> CliApprovalHandler | None:

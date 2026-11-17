@@ -33,9 +33,10 @@ class FileAccess:
     """
     初始化本次操作的路径解析器、权限引擎和授权记录。
     """
-    def __init__(self, resolver: WorkspaceResolver, permissions: PermissionEngine) -> None:
+    def __init__(self, resolver: WorkspaceResolver, permissions: PermissionEngine, *, allow_ask: bool = True) -> None:
         self.resolver = resolver                                   # 解析文件路径，并检查工作区边界和敏感路径。
         self.permissions = permissions                             # 评估权限规则，必要时请求用户审批。
+        self._allow_ask = allow_ask                                # 自动观察只读取明确允许的文件，不弹出审批。
         self._targets: dict[tuple[str, str], AuthorizedFile] = {}  # 本次操作内：(操作类别, 原始路径) -> 已授权目标，用于复核。（不存deny的目标）
         self._ask_decisions: dict[tuple[str, Path], bool] = {}     # 本次操作内：(操作类别, 目标绝对路径) -> 批准或拒绝，同目标别名共享。（存入ask的结果）
 
@@ -65,7 +66,7 @@ class FileAccess:
         for path, effect in effects.items():
             key = (action, path)
             if effect is PermissionEffect.ASK and key not in self._ask_decisions:
-                self._ask_decisions[key] = self.permissions.request_approval(
+                self._ask_decisions[key] = self._allow_ask and self.permissions.request_approval(
                     action, self._display(path, groups[path]),
                 )
             # A rejection also applies when a later alias would otherwise ALLOW

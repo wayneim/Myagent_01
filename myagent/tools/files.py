@@ -165,7 +165,7 @@ def _execute_change(call_id: str, kind: str, arguments: dict[str, Any], context:
         digest = content_hash(content)
         verb = ("Updated" if kind == "edit" else "Wrote") if changed else "Unchanged"
         return ToolResult(call_id, f"{verb} {arguments['path']}\nsha256={digest}", metadata={
-            "sha256": digest, "modified_files": [arguments["path"]] if changed else [],
+            "sha256": digest, "modified_files": [str(path.relative_to(access.resolver.root))] if changed else [],
         })
     except (OSError, KeyError, ValueError, ValidationError) as exc:
         error_kind = "file_error"

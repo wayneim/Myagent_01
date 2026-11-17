@@ -82,11 +82,22 @@ class AgentEvent:
     data: dict[str, Any] = field(default_factory=dict)
 
 
-"""
-一次任务运行的返回结果，包含回复文本、完成状态和会话标识
-"""
+@dataclass(frozen=True)
+class GitChangeSummary:
+    """Paths, not file contents; observed changes are not evidence of authorship."""
+
+    status: str                               # 摘要状态：可用、部分可用或不可用。
+    preexisting: tuple[str, ...] = ()         # 任务开始前已有改动的文件路径。
+    changed_during_run: tuple[str, ...] = ()  # 任务前后观察到净变化的文件路径，不代表由 Agent 修改。
+    agent_written: tuple[str, ...] = ()       # 本次任务中文件工具确认写入的路径。
+    reason: str | None = None                 # 摘要不完整或不可用的原因；无原因时为 None。
+
+
 @dataclass(frozen=True)
 class AgentResponse:
+    """一次任务运行的结果，包括文本、完成状态、会话标识和 Git 摘要。"""
+
     text: str
     completed: bool = True
     session_id: str | None = None
+    git_changes: GitChangeSummary | None = None
