@@ -10,7 +10,7 @@ import pytest
 from anthropic.types import Message as AnthropicMessage
 from openai.types.chat import ChatCompletion
 
-from myagent.protocol import AssistantTurn, ToolCall, ToolResult, ToolResultsMessage, UserMessage
+from myagent.protocol import AssistantTurn, ToolCall, ToolResult, ToolResultsMessage, TurnEnd, UserMessage
 from myagent.provider import ProviderError
 from myagent.providers.minimax import MiniMaxProvider
 from myagent.providers.qwen import QwenProvider
@@ -25,11 +25,12 @@ def adapter(request):
         provider = cls("fixture-key", "http://localhost", "fixture-model")
         create = client.return_value.messages.create if name == "minimax" else client.return_value.chat.completions.create
 
-        def response(calls=(), text="fixture answer"):
+        def response(calls=(), text="fixture answer", *, finish=None):
             if name == "minimax":
                 return AnthropicMessage.model_validate({
                     "id": "msg_fixture", "type": "message", "role": "assistant", "model": "fixture-model",
-                    "stop_reason": "tool_use" if calls else "end_turn", "usage": {"input_tokens": 1, "output_tokens": 1},
+                    "stop_reason": finish or ("tool_use" if calls else "end_turn"),
+                    "usage": {"input_tokens": 1, "output_tokens": 1},
                     "content": [{"type": "thinking", "thinking": "opaque fixture", "signature": "fixture-signature"},
                                 {"type": "text", "text": text}, *[
                                     {"type": "tool_use", "id": call.call_id, "name": call.name, "input": call.arguments} for call in calls
@@ -37,7 +38,7 @@ def adapter(request):
                 })
             return ChatCompletion.model_validate({
                 "id": "cmpl_fixture", "created": 0, "object": "chat.completion", "model": "fixture-model",
-                "choices": [{"index": 0, "finish_reason": "tool_calls" if calls else "stop", "message": {
+                "choices": [{"index": 0, "finish_reason": finish or ("tool_calls" if calls else "stop"), "message": {
                     "role": "assistant", "content": text, "reasoning_content": "opaque fixture",
                     "tool_calls": [{"id": call.call_id, "type": "function", "function": {
                         "name": call.name, "arguments": json.dumps(call.arguments),
@@ -55,9 +56,11 @@ def test_history_replay_preserves_ids_results_and_provider_payload(adapter):
     history = [UserMessage("first task")]
     turn = provider.respond("system", history, [])
     assert turn.tool_calls == calls
+    assert turn.end is TurnEnd.TOOL_CALLS
     history.extend([turn, ToolResultsMessage((ToolResult("one", "a"), ToolResult("two", "denied", True))), UserMessage("followup")])
     before = deepcopy(history)
-    provider.respond("updated system", history, [])
+    create.return_value = response()
+    assert provider.respond("updated system", history, []).end is TurnEnd.COMPLETE
     wire = create.call_args.kwargs["messages"]
     assert wire[-1] == {"role": "user", "content": "followup"}
     assert history == before
@@ -98,6 +101,20 @@ def test_network_error_becomes_provider_error(adapter):
     create.side_effect = module.APIConnectionError(request=httpx.Request("POST", "http://localhost"))
     with pytest.raises(ProviderError):
         provider.respond("system", [UserMessage("task")], [])
+
+
+@pytest.mark.parametrize("end,minimax_reason,qwen_reason", [
+    (TurnEnd.TRUNCATED, "max_tokens", "length"),
+    (TurnEnd.TRUNCATED, "model_context_window_exceeded", "length"),
+    (TurnEnd.TOOL_CALLS, "tool_use", "tool_calls"),
+    (TurnEnd.UNSUPPORTED, "pause_turn", "content_filter"),
+])
+def test_adapters_normalize_end_independently_of_tool_presence(adapter, end, minimax_reason, qwen_reason):
+    name, provider, create, response = adapter
+    create.return_value = response(finish=minimax_reason if name == "minimax" else qwen_reason)
+    turn = provider.respond("system", [UserMessage("task")], [])
+    assert turn.end is end
+    assert not turn.tool_calls
 
 
 @pytest.mark.parametrize("arguments", ["{broken", "[]", "null", '"text"'])

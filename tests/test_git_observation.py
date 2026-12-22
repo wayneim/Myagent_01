@@ -11,7 +11,7 @@ import pytest
 from myagent.cli.repl import main
 from myagent.config import AgentConfig, ModelProfile
 from myagent.core import Agent
-from myagent.protocol import AssistantTurn, EventType, ToolCall, ToolResultsMessage
+from myagent.protocol import AssistantTurn, EventType, ToolCall, ToolResultsMessage, TurnEnd
 from myagent.provider import ProviderError
 from myagent.security.permissions import ApprovalHandler, PermissionEffect, PermissionEngine, PermissionRule
 from myagent.tools.base import ExecutionContext
@@ -146,6 +146,44 @@ def test_failed_or_cancelled_run_still_reports_successful_writes_in_unborn_repo(
     assert event.type is (EventType.ERROR if outcome == "step_limit" else outcome)
     assert result.git_changes.preexisting == ()
     assert result.git_changes.changed_during_run == result.git_changes.agent_written == ("new.txt",)
+
+
+def test_truncated_turn_reports_earlier_writes_and_followup_preserves_the_completed_batch(repo):
+    agent = make_agent(
+        repo, write_turn("applied.txt", "written"),
+        AssistantTurn(
+            tool_calls=write_turn("unapplied.txt", "never written").tool_calls,
+            end=TurnEnd.TRUNCATED,
+        ),
+        AssistantTurn("continued", end=TurnEnd.COMPLETE),
+    )
+    result = agent.run("write then observe")
+    session = agent.session_store.get(result.session_id)
+    assert not result.completed
+    assert result.git_changes.changed_during_run == result.git_changes.agent_written == ("applied.txt",)
+    assert session.events[-1].type is EventType.ERROR
+    assert session.events[-1].data["git_changes"] == asdict(result.git_changes)
+    assert not (repo / "unapplied.txt").exists()
+    assert session.messages[-2].tool_calls[0].call_id == session.messages[-1].results[0].call_id
+    assert agent.run("continue", session_id=result.session_id).completed
+
+
+@pytest.mark.parametrize("turn", [
+    AssistantTurn(" ", end=TurnEnd.COMPLETE),
+    AssistantTurn("partial", end=TurnEnd.TRUNCATED),
+    AssistantTurn(end=TurnEnd.TOOL_CALLS),
+])
+def test_json_cli_returns_failure_with_git_summary_for_unusable_turns(tmp_path, monkeypatch, capsys, turn):
+    config = AgentConfig(tmp_path, ModelProfile("qwen", "fixture", "http://localhost"), "fixture")
+    monkeypatch.setattr("sys.argv", ["myagent", "--json-events", "answer"])
+    with (
+        patch("myagent.cli.repl.AgentConfig.from_environment", return_value=config),
+        patch("myagent.runtime.provider_registry.create", return_value=ScriptedProvider(turn)),
+    ):
+        assert main() == 1
+    events = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert [event["type"] for event in events] == ["task_started", "error"]
+    assert "git_changes" in events[-1]["data"]
 
 
 def test_automatic_observation_does_not_prompt_or_include_paths_without_read_access(repo):

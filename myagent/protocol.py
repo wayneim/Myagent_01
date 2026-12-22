@@ -19,6 +19,15 @@ class EventType(str, Enum):
     TASK_CANCELLED = "task_cancelled"
     ERROR = "error"
 
+
+class TurnEnd(str, Enum):
+    """Provider-independent reason a model stopped generating a turn."""
+
+    COMPLETE = "complete"
+    TOOL_CALLS = "tool_calls"
+    TRUNCATED = "truncated"
+    UNSUPPORTED = "unsupported"
+
 """
 工具调用请求，包含调用标识、工具名称和参数
 """
@@ -52,6 +61,7 @@ class AssistantTurn:
     # JSON-compatible payload, never an SDK object. Preserve opaque blocks for replay.
     provider_message: dict[str, Any] | None = None
     provider: str | None = None
+    end: TurnEnd | None = None  # 自定义 Provider 可省略，Core 按回复内容判断。
 
 
 """

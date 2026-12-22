@@ -7,8 +7,17 @@ from typing import Iterable
 
 from anthropic import APIError, APITimeoutError, Anthropic
 
-from myagent.protocol import AssistantTurn, Message, ToolCall, ToolResultsMessage, UserMessage
+from myagent.protocol import AssistantTurn, Message, ToolCall, ToolResultsMessage, TurnEnd, UserMessage
 from myagent.provider import LLMProvider, ProviderError
+
+
+_TURN_ENDS = {
+    "end_turn": TurnEnd.COMPLETE,
+    "stop_sequence": TurnEnd.COMPLETE,
+    "tool_use": TurnEnd.TOOL_CALLS,
+    "max_tokens": TurnEnd.TRUNCATED,
+    "model_context_window_exceeded": TurnEnd.TRUNCATED,
+}
 
 
 class MiniMaxProvider(LLMProvider):
@@ -38,15 +47,23 @@ class MiniMaxProvider(LLMProvider):
 
         text_parts: list[str] = []
         calls: list[ToolCall] = []
-        for block in response.content:
+        blocks = getattr(response, "content", None) or []
+        for block in blocks:
             if getattr(block, "type", None) == "text":
-                text_parts.append(getattr(block, "text", ""))
+                text = getattr(block, "text", None)
+                if isinstance(text, str):
+                    text_parts.append(text)
             elif getattr(block, "type", None) == "tool_use":
-                arguments = block.input
+                arguments = getattr(block, "input", None)
                 error = None if isinstance(arguments, dict) else "Tool arguments must be a JSON object"
-                calls.append(ToolCall(block.id, block.name, arguments if error is None else {}, parse_error=error))
-        payload = {"role": "assistant", "content": [block.model_dump(mode="json", exclude_none=True) for block in response.content]}
-        return AssistantTurn("\n".join(text_parts), tuple(calls), payload, "minimax")
+                calls.append(ToolCall(
+                    getattr(block, "id", None) or "", getattr(block, "name", None) or "",
+                    arguments if error is None else {}, parse_error=error,
+                ))
+        payload = {"role": "assistant", "content": [block.model_dump(mode="json", exclude_none=True) for block in blocks]}
+        reason = getattr(response, "stop_reason", None)
+        end = _TURN_ENDS.get(reason, TurnEnd.UNSUPPORTED) if isinstance(reason, str) else TurnEnd.UNSUPPORTED
+        return AssistantTurn("\n".join(text_parts), tuple(calls), payload, "minimax", end=end)
 
     def _serialize(self, messages: Iterable[Message]) -> list[dict[str, object]]:
         history: list[dict[str, object]] = []

@@ -8,8 +8,15 @@ from typing import Iterable
 
 from openai import APIError, APITimeoutError, OpenAI
 
-from myagent.protocol import AssistantTurn, Message, ToolCall, ToolResultsMessage, UserMessage
+from myagent.protocol import AssistantTurn, Message, ToolCall, ToolResultsMessage, TurnEnd, UserMessage
 from myagent.provider import LLMProvider, ProviderError
+
+
+_TURN_ENDS = {
+    "stop": TurnEnd.COMPLETE,
+    "tool_calls": TurnEnd.TOOL_CALLS,
+    "length": TurnEnd.TRUNCATED,
+}
 
 
 class QwenProvider(LLMProvider):
@@ -46,29 +53,34 @@ class QwenProvider(LLMProvider):
         except (APITimeoutError, APIError) as exc:
             raise ProviderError(f"Qwen request failed: {exc}") from exc
 
-        if not response.choices:
+        if not getattr(response, "choices", None):
             raise ProviderError("Qwen returned no response choices")
         choice = response.choices[0]
-        message = choice.message
+        message = getattr(choice, "message", None)
+        if message is None:
+            raise ProviderError("Qwen returned no assistant message")
 
-        text_parts: list[str] = []
+        text = getattr(message, "content", None)
         calls: list[ToolCall] = []
-        if message.content:
-            text_parts.append(message.content)
-        if message.tool_calls:
-            for tc in message.tool_calls:
-                error = None
-                try:
-                    arguments = json.loads(tc.function.arguments)
-                    if not isinstance(arguments, dict):
-                        error = "Tool arguments must be a JSON object"
-                        arguments = {}
-                except (json.JSONDecodeError, TypeError) as exc:
+        for call in getattr(message, "tool_calls", None) or ():
+            function = getattr(call, "function", None)
+            error = None
+            try:
+                arguments = json.loads(getattr(function, "arguments", None))
+                if not isinstance(arguments, dict):
+                    error = "Tool arguments must be a JSON object"
                     arguments = {}
-                    error = f"Invalid tool JSON: {exc}"
-                calls.append(ToolCall(tc.id, tc.function.name, arguments, parse_error=error))
+            except (json.JSONDecodeError, TypeError, UnicodeDecodeError) as exc:
+                arguments = {}
+                error = f"Invalid tool JSON: {exc}"
+            calls.append(ToolCall(
+                getattr(call, "id", None) or "", getattr(function, "name", None) or "",
+                arguments, parse_error=error,
+            ))
         payload = message.model_dump(mode="json", exclude_none=True)    # 将原始信息转为json格式存入provider message
-        return AssistantTurn("\n".join(text_parts), tuple(calls), payload, "qwen")
+        reason = getattr(choice, "finish_reason", None)
+        end = _TURN_ENDS.get(reason, TurnEnd.UNSUPPORTED) if isinstance(reason, str) else TurnEnd.UNSUPPORTED
+        return AssistantTurn(text if isinstance(text, str) else "", tuple(calls), payload, "qwen", end=end)
 
     def _serialize(self, messages: Iterable[Message]) -> list[dict[str, object]]:
         history: list[dict[str, object]] = []

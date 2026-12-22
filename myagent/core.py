@@ -9,13 +9,42 @@ from typing import Callable
 from .git_observation import GitObserver, GitSnapshot
 from .provider import LLMProvider, ProviderError
 from .prompting import BASE_SYSTEM_PROMPT as SYSTEM_PROMPT
-from .protocol import AgentEvent, AgentResponse, EventType, ToolResult, ToolResultsMessage, UserMessage
+from .protocol import AgentEvent, AgentResponse, AssistantTurn, EventType, ToolResult, ToolResultsMessage, TurnEnd, UserMessage
 from .security.permissions import PermissionEngine
 from .security.workspace import WorkspaceResolver
 from .session import Session, SessionStore
 from .tools.base import ExecutionContext
 from .tools.executor import ToolExecutor
 from .tools.registry import ToolRegistry
+
+
+def _turn_error(turn: AssistantTurn) -> str | None:
+    """Check the entire turn before adding it to history or executing any calls."""
+    if turn.end is TurnEnd.TRUNCATED:
+        return "Model response was truncated."
+    if turn.end is TurnEnd.UNSUPPORTED:
+        return "Model response had a missing or unsupported finish reason."
+    if not turn.tool_calls:
+        if turn.end is TurnEnd.TOOL_CALLS:
+            return "Incomplete tool calls: model declared a tool batch without any calls."
+        if not turn.text.strip():
+            return "Model returned an empty response."
+        return None
+    if turn.end is TurnEnd.COMPLETE:
+        return "Incomplete tool calls: model reported a text finish with pending calls."
+
+    seen_ids: set[str] = set()
+    for position, call in enumerate(turn.tool_calls, start=1):
+        if not isinstance(call.call_id, str) or not call.call_id.strip():
+            return f"Incomplete tool calls: call {position} is missing an ID."
+        if call.call_id in seen_ids:
+            return f"Incomplete tool calls: call {position} repeats an ID."
+        if not isinstance(call.name, str) or not call.name.strip():
+            return f"Incomplete tool calls: call {position} is missing a tool name."
+        if call.parse_error or not isinstance(call.arguments, dict):
+            return f"Incomplete tool calls: call {position} has invalid arguments."
+        seen_ids.add(call.call_id)
+    return None
 
 
 @dataclass
@@ -67,6 +96,8 @@ class Agent:
                 return EventType.ERROR, str(exc)
             except KeyboardInterrupt:
                 return EventType.TASK_CANCELLED, "Task cancelled"
+            if error := _turn_error(turn):
+                return EventType.ERROR, error
             session.messages.append(turn)
             cancelled = False
             try:
@@ -74,8 +105,6 @@ class Agent:
             except KeyboardInterrupt:
                 cancelled = True
 
-            # TODO：区分模型停止与任务完成，处理无工具调用的空回复、截断等情况。
-            # 详见根目录《待改进.md》的“任务完成判定”。
             if not turn.tool_calls:
                 if cancelled:
                     return EventType.TASK_CANCELLED, "Task cancelled"

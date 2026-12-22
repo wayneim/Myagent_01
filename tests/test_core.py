@@ -4,7 +4,7 @@ from copy import deepcopy
 import pytest
 
 from myagent.core import Agent
-from myagent.protocol import AssistantTurn, EventType, ToolCall, ToolResult, ToolResultsMessage, UserMessage
+from myagent.protocol import AssistantTurn, EventType, ToolCall, ToolResult, ToolResultsMessage, TurnEnd, UserMessage
 from myagent.provider import ProviderError
 from myagent.security.permissions import PermissionEffect, PermissionEngine, PermissionRule
 from myagent.tools.base import ExecutionContext, Tool, ToolSpec
@@ -12,7 +12,9 @@ from myagent.tools.registry import ToolRegistry
 
 
 class FakeTool(Tool):
-    spec = ToolSpec("fake", "Fake test tool", {"type": "object", "properties": {}}, "read")
+    spec = ToolSpec("fake", "Fake test tool", {
+        "type": "object", "properties": {"path": {"type": "string"}},
+    }, "read")
 
     def execute(self, call_id, arguments, context):
         return ToolResult(call_id, "fake result")
@@ -80,7 +82,10 @@ def test_failed_tool_is_returned_to_model_and_loop_continues(tmp_path, failure):
         def execute(self, *args):
             raise RuntimeError("fixture failure")
     tool = BrokenTool() if failure == "exception" else FakeTool()
-    call = ToolCall("call-error", "missing" if failure == "unknown" else "fake", [] if failure == "bad_arguments" else {})
+    call = ToolCall(
+        "call-error", "missing" if failure == "unknown" else "fake",
+        {"path": 42} if failure == "bad_arguments" else {},
+    )
     permissions = PermissionEngine([PermissionRule("read", "*", PermissionEffect.DENY if failure == "denied" else PermissionEffect.ALLOW)])
     agent = make_agent(tmp_path, [AssistantTurn(tool_calls=(call,)), AssistantTurn("recovered")], tool, permissions)
     response = agent.run("do it")
@@ -130,6 +135,39 @@ def test_provider_error_is_reported_and_session_can_continue(tmp_path):
     assert not response.completed
     assert agent.session_store.get(response.session_id).events[-1].type == EventType.ERROR
     assert agent.run("try again", session_id=response.session_id).completed
+
+
+@pytest.mark.parametrize("turn,reason", [
+    (AssistantTurn(" \n\t", end=TurnEnd.COMPLETE), "empty response"),
+    (AssistantTurn("partial answer", end=TurnEnd.TRUNCATED), "truncated"),
+    (AssistantTurn(tool_calls=(ToolCall("one", "fake", {}),), end=TurnEnd.TRUNCATED), "truncated"),
+    (AssistantTurn("working", end=TurnEnd.TOOL_CALLS), "without any calls"),
+    (AssistantTurn(tool_calls=(ToolCall("one", "fake", {}),), end=TurnEnd.COMPLETE), "pending calls"),
+    (AssistantTurn(tool_calls=(ToolCall("", "fake", {}),), end=TurnEnd.TOOL_CALLS), "missing an ID"),
+    (AssistantTurn(tool_calls=(ToolCall("one", "", {}),), end=TurnEnd.TOOL_CALLS), "missing a tool name"),
+    (AssistantTurn(tool_calls=(ToolCall("one", "fake", []),), end=TurnEnd.TOOL_CALLS), "invalid arguments"),
+    (AssistantTurn(tool_calls=(ToolCall("one", "fake", {}), ToolCall("one", "fake", {}))), "repeats an ID"),
+    (AssistantTurn(tool_calls=(
+        ToolCall("one", "fake", {}), ToolCall("two", "fake", {}, parse_error="Invalid JSON"),
+    ), end=TurnEnd.TOOL_CALLS), "invalid arguments"),
+    (AssistantTurn("incomplete answer", end=TurnEnd.UNSUPPORTED), "unsupported finish reason"),
+])
+def test_unusable_model_turn_fails_before_executing_or_replaying_tools(tmp_path, turn, reason):
+    class UnexpectedTool(FakeTool):
+        def execute(self, *args):
+            pytest.fail("Unusable model turn must not execute any tools")
+
+    agent = make_agent(tmp_path, [turn, AssistantTurn("recovered", end=TurnEnd.COMPLETE)], UnexpectedTool())
+    response = agent.run("first")
+    session = agent.session_store.get(response.session_id)
+    assert not response.completed and reason in response.text
+    assert len(agent.provider.requests) == 1
+    assert session.messages == [UserMessage("first")]
+    assert [event.type for event in session.events] == [EventType.TASK_STARTED, EventType.ERROR]
+    assert session.events[-1].data["message"] == response.text
+    assert "git_changes" in session.events[-1].data
+    assert agent.run("try again", session_id=response.session_id).completed
+    assert agent.provider.requests[-1] == [UserMessage("first"), UserMessage("try again")]
 
 
 def test_invalid_session_and_step_count_are_rejected(tmp_path):

@@ -26,6 +26,7 @@ S0 and S1 implement the development environment and a reliable offline single-ag
 - `core.py`: orchestrates model/tool turns, stores both assistant and tool messages, bounds steps and handles ProviderError/cancellation.
 - `git_observation.py`: captures a read-only Git baseline per Agent.run and compares it at completion, failure or cancellation. Terminal events and AgentResponse include preexisting changes, observed net changes and confirmed file-tool writes; Git unavailability does not fail the task. Snapshots are not model messages and don't prompt for file access.
 - `providers/minimax.py` and `providers/qwen.py`: rebuild requests from the supplied transcript; they do not cache conversation history. Original assistant payloads are JSON dictionaries, preserving required protocol blocks and IDs.
+- Both providers map finish reasons to `TurnEnd`. Core validates the entire turn before adding it to the transcript or executing tools. Empty or truncated responses and incomplete tool batches fail with a Git summary. A rejected turn is omitted from replay.
 - `tools/executor.py`: validates JSON Schema, checks every declared resource through PermissionEngine, executes and normalizes errors/output limits.
 - `tools/file_changes.py`, `files.py` and `patch.py`: shared byte snapshots, full-file SHA-256, optional expected_hash (or missing for a target absent at the baseline), same-directory unique temporaries and commit-time rechecks. Patch preflight simulates all operations and commits final content once per file. Preflight failure has zero writes; commit failure reports modified_files without rollback. Every patch hash refers to that file's initial snapshot; edits apply to the latest staged content. Omitting expected_hash does not protect against changes since an earlier read.
 - `security/permissions.py`: matching deny wins over allow; among other matching rules the last match wins. CLI approvals remain one-time.
@@ -90,12 +91,10 @@ S0 and S1 implement the development environment and a reliable offline single-ag
 - File authorization binds canonical paths, not OS file handles or inode identity. Different hard-link paths are not deduplicated, and path rechecks cannot eliminate every check/use race.
 - Searches skip common generated directories, binary-looking files and oversized grep files, but do not implement full gitignore support or regex CPU timeouts.
 - Per-tool output truncation is not a complete context-management system; large reads and subprocess capture still need work.
-- SDK/default model compatibility requires a separately configured real-provider smoke run.
+- The real smoke run covered the Qwen adapter with `deepseek-v4.1-flash-1017`. Other model and endpoint combinations require separate verification.
 
-## Next step: S2 single-agent MVP
+## Next step: S3 tool execution Hooks
 
-1. Root-only bounded project instructions and OS/Shell/workspace prompt facts are implemented. Nested instruction inheritance is deferred; direct Agent construction may supply a custom prompt.
-2. Unique same-directory write temporaries, optional expected-content hashes and full in-memory patch preflight are implemented; preserve the documented optimistic-concurrency and partial-commit limitations.
-3. Per-task read-only Git baseline and change summary are implemented. The 2026-11-16 full offline suite passed (234 tests, no skips); compileall and CLI --help passed. No real API call was made.
-4. Validate one configured real provider in a disposable exercise repository, then address actual timeout/truncation/retry issues observed.
-5. Advance to Hooks/Todo/Skills only after that coding MVP is understood and verified. Follow the full staged plan for later mechanisms.
+S2 acceptance passed with a real Qwen run in a disposable Git repository. The latest recorded offline run passed 257 tests on 2026-12-04. See the progress checklist and acceptance evidence in [Myagent_plan.md](Myagent_plan.md).
+
+Start S3 with logging Hooks around authorized tool execution. Verify call order, permission denial and Hook failure offline. Add Todo and Skills in separate steps.
