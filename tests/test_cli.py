@@ -142,6 +142,35 @@ def test_json_default_approval_denial_still_allows_reads(monkeypatch, tmp_path, 
     assert 'readable' in result['content']
 
 
+def test_tool_hook_logs_stderr_alongside_json_events(monkeypatch, tmp_path, capsys):
+    (tmp_path / 'source.txt').write_text('fixture contents', encoding='utf-8')
+    monkeypatch.setattr('sys.argv', ['myagent', '--json-events', '--log-tools', 'read and write files'])
+    provider = MagicMock()
+    provider.respond.side_effect = [
+        AssistantTurn(tool_calls=(
+            ToolCall('read-1', 'read_file', {'path': 'source.txt'}),
+            ToolCall('write-1', 'write_file', {'path': 'out.txt', 'content': 'denied'}),
+        )),
+        AssistantTurn('finished'),
+    ]
+    with (
+        patch('myagent.cli.repl.AgentConfig.from_environment', return_value=config(tmp_path)),
+        patch('myagent.runtime.provider_registry.create', return_value=provider),
+    ):
+        assert main() == 0
+
+    output = capsys.readouterr()
+    events = [json.loads(line) for line in output.out.splitlines()]
+    results = [event['data'] for event in events if event['type'] == 'tool_completed']
+    assert [(result['call_id'], result['is_error']) for result in results] == [('read-1', False), ('write-1', True)]
+    before, after = output.err.splitlines()
+    assert before == "[before_tool] 'read_file' call_id='read-1'"
+    assert after.startswith("[after_tool] 'read_file' call_id='read-1' outcome=success duration=")
+    assert after.endswith('ms')
+    assert 'source.txt' not in output.err and 'fixture contents' not in output.err
+    assert not (tmp_path / 'out.txt').exists()
+
+
 def test_json_still_requires_one_shot_task(monkeypatch, capsys):
     monkeypatch.setattr('sys.argv', ['myagent', '--json-events', '--approval-mode', 'interactive'])
     with pytest.raises(SystemExit) as error:

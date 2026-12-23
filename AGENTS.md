@@ -28,6 +28,7 @@ S0 and S1 implement the development environment and a reliable offline single-ag
 - `providers/minimax.py` and `providers/qwen.py`: rebuild requests from the supplied transcript; they do not cache conversation history. Original assistant payloads are JSON dictionaries, preserving required protocol blocks and IDs.
 - Both providers map finish reasons to `TurnEnd`. Core validates the entire turn before adding it to the transcript or executing tools. Empty or truncated responses and incomplete tool batches fail with a Git summary. A rejected turn is omitted from replay.
 - `tools/executor.py`: validates JSON Schema, checks every declared resource through PermissionEngine, executes and normalizes errors/output limits.
+- `tools/hooks.py`: trusted Python callbacks receive execution metadata before and after authorized tool execution. Callback exceptions are logged without replacing tool results. `--log-tools` sends these records to stderr.
 - `tools/file_changes.py`, `files.py` and `patch.py`: shared byte snapshots, full-file SHA-256, optional expected_hash (or missing for a target absent at the baseline), same-directory unique temporaries and commit-time rechecks. Patch preflight simulates all operations and commits final content once per file. Preflight failure has zero writes; commit failure reports modified_files without rollback. Every patch hash refers to that file's initial snapshot; edits apply to the latest staged content. Omitting expected_hash does not protect against changes since an earlier read.
 - `security/permissions.py`: matching deny wins over allow; among other matching rules the last match wins. CLI approvals remain one-time.
 - `security/workspace.py` and file search tools: enforce workspace/sensitive paths for searches and direct reads; searches also check each matched file's read permission.
@@ -93,8 +94,8 @@ S0 and S1 implement the development environment and a reliable offline single-ag
 - Per-tool output truncation is not a complete context-management system; large reads and subprocess capture still need work.
 - The real smoke run covered the Qwen adapter with `deepseek-v4.1-flash-1017`. Other model and endpoint combinations require separate verification.
 
-## Next step: S3 tool execution Hooks
+## Next step: S3 task Todo
 
-S2 acceptance passed with a real Qwen run in a disposable Git repository. The latest recorded offline run passed 257 tests on 2026-12-04. See the progress checklist and acceptance evidence in [Myagent_plan.md](Myagent_plan.md).
+S2 acceptance passed with a real Qwen run in a disposable Git repository. S3 tool execution Hooks are implemented. The 2026-12-23 full offline run passed 264 tests with no skips. See the progress checklist and acceptance evidence in [Myagent_plan.md](Myagent_plan.md).
 
-Start S3 with logging Hooks around authorized tool execution. Verify call order, permission denial and Hook failure offline. Add Todo and Skills in separate steps.
+Add task Todo to show the steps and progress of one agent run. Add Skills in a separate step.

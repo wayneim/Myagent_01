@@ -15,6 +15,7 @@ from .security.workspace import WorkspaceResolver
 from .tools.base import ExecutionContext
 from .tools.files import EditFileTool, GlobTool, GrepTool, ReadFileTool, WriteFileTool
 from .tools.git import git_diff, git_status
+from .tools.hooks import ToolHook
 from .tools.patch import ApplyPatchTool
 from .tools.registry import ToolRegistry
 from .tools.shell import ShellTool
@@ -29,7 +30,14 @@ class LocalProcessBackend:      # 未沙箱化shell后端，兜底，所有调�
         return ProcessResult(completed.returncode, completed.stdout, completed.stderr, False)
 
 
-def build_agent(config: AgentConfig, event_handler=None, mode: str = "build", approval_handler: ApprovalHandler | None = None) -> Agent:
+def build_agent(
+    config: AgentConfig,
+    event_handler=None,
+    mode: str = "build",
+    approval_handler: ApprovalHandler | None = None,
+    *,
+    tool_hooks: tuple[ToolHook, ...] = (),
+) -> Agent:
     if mode not in {"plan", "build"}:
         raise ValueError(f"Unsupported mode: {mode}")
     if not config.workspace.is_dir():
@@ -63,4 +71,7 @@ def build_agent(config: AgentConfig, event_handler=None, mode: str = "build", ap
         registry = ToolRegistry()
         for tool in (ReadFileTool(), GlobTool(), GrepTool(), git_status(), git_diff()):
             registry.register(tool)
-    return Agent(provider, registry, permissions, context, system_prompt=system_prompt, event_handler=event_handler)
+    return Agent(
+        provider, registry, permissions, context, system_prompt=system_prompt,
+        event_handler=event_handler, tool_hooks=tool_hooks,
+    )

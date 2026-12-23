@@ -15,6 +15,7 @@ from .security.workspace import WorkspaceResolver
 from .session import Session, SessionStore
 from .tools.base import ExecutionContext
 from .tools.executor import ToolExecutor
+from .tools.hooks import ToolHook
 from .tools.registry import ToolRegistry
 
 
@@ -56,6 +57,7 @@ class Agent:
     session_store: SessionStore = field(default_factory=SessionStore)
     system_prompt: str = SYSTEM_PROMPT
     event_handler: Callable[[AgentEvent], None] | None = None
+    tool_hooks: tuple[ToolHook, ...] = ()
 
     def new_session(self) -> Session:
         return self.session_store.create(Path(self.execution_context.workspace))
@@ -85,7 +87,7 @@ class Agent:
         return self._finish(session, start, observer, baseline, outcome, text)
 
     def _run_task(self, session: Session, max_steps: int) -> tuple[EventType, str]:
-        executor = ToolExecutor(self.tools, self.permission_engine, self.execution_context)
+        executor = ToolExecutor(self.tools, self.permission_engine, self.execution_context, hooks=self.tool_hooks)
 
         for _ in range(max_steps):
             if self.execution_context.cancellation_requested():

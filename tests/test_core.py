@@ -88,11 +88,14 @@ def test_failed_tool_is_returned_to_model_and_loop_continues(tmp_path, failure):
     )
     permissions = PermissionEngine([PermissionRule("read", "*", PermissionEffect.DENY if failure == "denied" else PermissionEffect.ALLOW)])
     agent = make_agent(tmp_path, [AssistantTurn(tool_calls=(call,)), AssistantTurn("recovered")], tool, permissions)
+    hook_events = []
+    agent.tool_hooks = (hook_events.append,)
     response = agent.run("do it")
     assert response.completed
     result = agent.provider.requests[-1][-1].results[0]
     assert result.call_id == "call-error"
     assert result.is_error
+    assert [event.phase for event in hook_events] == (["before_tool", "after_tool"] if failure == "exception" else [])
 
 
 def test_multiple_calls_get_one_result_each_even_if_one_is_unknown(tmp_path):
@@ -113,13 +116,29 @@ def test_interrupt_closes_batch_and_followup_remains_valid(tmp_path):
     tool = InterruptTool()
     calls = (ToolCall("one", "fake", {}), ToolCall("two", "fake", {}))
     agent = make_agent(tmp_path, [AssistantTurn(tool_calls=calls), AssistantTurn("continued")], tool)
+    hook_events = []
+    agent.tool_hooks = (hook_events.append,)
     interrupted = agent.run("interrupt")
     session = agent.session_store.get(interrupted.session_id)
     assert not interrupted.completed
     assert tool.calls == 1
+    assert [(event.phase, event.call_id, event.outcome) for event in hook_events] == [
+        ("before_tool", "one", None), ("after_tool", "one", "cancelled"),
+    ]
     assert [result.call_id for result in session.messages[-1].results] == ["one", "two"]
     assert session.events[-1].type == EventType.TASK_CANCELLED
     assert agent.run("continue", session_id=session.session_id).completed
+
+
+def test_hook_failure_preserves_successful_tool_result_in_model_history(tmp_path):
+    agent = make_agent(tmp_path)
+
+    def broken_hook(event):
+        raise ValueError(event.phase)
+
+    agent.tool_hooks = (broken_hook,)
+    assert agent.run("use a tool").completed
+    assert agent.provider.requests[-1][-1].results == (ToolResult("call-1", "fake result"),)
 
 
 def test_step_limit_keeps_tool_results_and_reports_incomplete(tmp_path):

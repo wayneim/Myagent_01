@@ -93,6 +93,16 @@ JSON 事件模式只接受一次性任务，默认不进行交互审批，需审
 
 该命令将 JSON 事件保存到文件，审批仍在终端进行。不要合并 stderr 到 stdout，否则审批提示会混入 JSON 输出。这是终端审批，尚不提供程序间的 JSON 审批请求/响应协议。
 
+## 工具执行日志
+
+启用 `--log-tools` 后，每次工具通过参数校验和执行前授权时，会向 stderr 写入 `before_tool` 和 `after_tool`。日志记录工具名和调用 ID，结束记录还包含耗时和状态（`success`、`error` 或 `cancelled`）。JSON 事件仍写入 stdout。
+
+```powershell
+.\venv\Scripts\python.exe main.py --json-events --log-tools --mode plan "读取 README.md 并概括项目目标"
+```
+
+执行前被拒绝的请求仍有原来的工具请求和结果事件，只有进入工具执行的调用才有 Hook 日志。耗时从前置 Hook 执行结束后开始计量。嵌入项目时，可以通过 `build_agent(..., tool_hooks=(callback,))` 注册受信任的 Python 回调。回调只接收执行元数据，返回值会被忽略，普通回调异常会记录警告并继续处理工具结果。
+
 ## 文件修改与冲突检查
 
 `read_file` 在正文和元数据中返回完整文件原始字节的 SHA-256（`sha256`），即使只请求部分行也一样。`edit_file` 和 `write_file` 可以传入 `expected_hash`：
