@@ -19,7 +19,7 @@ def isolated_environment():
 
 
 @pytest.mark.parametrize("key", [None, "", " \t "])
-@pytest.mark.parametrize("provider,prefix", [("minimax", "MINIMAX"), ("qwen", "QWEN")])
+@pytest.mark.parametrize("provider,prefix", [("minimax", "MINIMAX"), ("qwen", "QWEN"), ("deepseek", "DEEPSEEK")])
 def test_missing_key_is_rejected_before_loading_sdk(tmp_path, key, provider, prefix):
     config = AgentConfig(tmp_path, ModelProfile(provider, "fixture", "http://localhost"), key)
     with patch("myagent.providers.registry.import_module") as load:
@@ -46,6 +46,18 @@ def test_explicit_provider_uses_its_own_defaults_and_credentials(tmp_path):
     with patch("myagent.providers.qwen.QwenProvider") as factory:
         assert provider_registry.create(config) is factory.return_value
         factory.assert_called_once_with("fixture", config.model.base_url, "qwen-plus")
+
+
+def test_deepseek_uses_its_own_credentials_and_defaults(tmp_path):
+    with patch.dict("os.environ", {
+        "MYAGENT_PROVIDER": "deepseek", "DEEPSEEK_API_KEY": "deepseek-key", "QWEN_API_KEY": "qwen-key",
+    }):
+        config = AgentConfig.from_environment(tmp_path)
+    assert config.model == ModelProfile("deepseek", "deepseek-flash", "https://api.deepseek.com")
+    with patch("myagent.providers.chat_completions.OpenAI") as client:
+        agent = build_agent(config)
+    assert agent.provider.provider_name == "deepseek"
+    client.assert_called_once_with(api_key="deepseek-key", base_url="https://api.deepseek.com")
 
 
 def test_new_registration_drives_environment_and_factory_without_runtime_changes(tmp_path):
@@ -91,4 +103,5 @@ def test_cli_missing_configuration_has_actionable_error_and_no_model_call(tmp_pa
         output = event["data"]["message"]
     assert "MINIMAX_API_KEY" in output
     assert "QWEN_API_KEY" in output
+    assert "DEEPSEEK_API_KEY" in output
     assert ".env" in output

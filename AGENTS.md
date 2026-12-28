@@ -26,7 +26,8 @@ S0 and S1 implement the development environment and a reliable offline single-ag
 - `core.py`: orchestrates model/tool turns, stores both assistant and tool messages, bounds steps and handles ProviderError/cancellation.
 - `git_observation.py`: captures a read-only Git baseline per Agent.run and compares it at completion, failure or cancellation. Terminal events and AgentResponse include preexisting changes, observed net changes and confirmed file-tool writes; Git unavailability does not fail the task. Snapshots are not model messages and don't prompt for file access.
 - `providers/minimax.py` and `providers/qwen.py`: rebuild requests from the supplied transcript; they do not cache conversation history. Original assistant payloads are JSON dictionaries, preserving required protocol blocks and IDs.
-- Both providers map finish reasons to `TurnEnd`. Core validates the entire turn before adding it to the transcript or executing tools. Empty or truncated responses and incomplete tool batches fail with a Git summary. A rejected turn is omitted from replay.
+- `providers/deepseek.py` shares `providers/chat_completions.py` with Qwen. Each provider replays its own native payloads, including DeepSeek reasoning content for tool calls.
+- All providers map finish reasons to `TurnEnd`. Core validates the entire turn before adding it to the transcript or executing tools. Empty or truncated responses and incomplete tool batches fail with a Git summary. A rejected turn is omitted from replay.
 - `tools/executor.py`: validates JSON Schema, checks every declared resource through PermissionEngine, executes and normalizes errors/output limits.
 - `tools/hooks.py`: trusted Python callbacks receive execution metadata before and after authorized tool execution. Callback exceptions are logged without replacing tool results. `--log-tools` sends these records to stderr.
 - `tools/file_changes.py`, `files.py` and `patch.py`: shared byte snapshots, full-file SHA-256, optional expected_hash (or missing for a target absent at the baseline), same-directory unique temporaries and commit-time rechecks. Patch preflight simulates all operations and commits final content once per file. Preflight failure has zero writes; commit failure reports modified_files without rollback. Every patch hash refers to that file's initial snapshot; edits apply to the latest staged content. Omitting expected_hash does not protect against changes since an earlier read.
@@ -96,6 +97,6 @@ S0 and S1 implement the development environment and a reliable offline single-ag
 
 ## Next step: S3 task Todo
 
-S2 acceptance passed with a real Qwen run in a disposable Git repository. S3 tool execution Hooks are implemented. The 2026-12-23 full offline run passed 264 tests with no skips. See the progress checklist and acceptance evidence in [Myagent_plan.md](Myagent_plan.md).
+S2 acceptance passed with a real Qwen run in a disposable Git repository. S3 tool execution Hooks are implemented. The 2026-12-28 full offline run passed 277 tests with no skips, including DeepSeek SDK replay over mock HTTP. See the progress checklist and acceptance evidence in [Myagent_plan.md](Myagent_plan.md).
 
 Add task Todo to show the steps and progress of one agent run. Add Skills in a separate step.

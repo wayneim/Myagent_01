@@ -1,4 +1,4 @@
-"""Exercise real SDK message models with mocked network calls for both adapters."""
+"""Exercise real SDK message models with mocked network calls for all providers."""
 
 from copy import deepcopy
 from dataclasses import asdict
@@ -8,19 +8,21 @@ from unittest.mock import patch
 import httpx
 import pytest
 from anthropic.types import Message as AnthropicMessage
+from openai import OpenAI
 from openai.types.chat import ChatCompletion
 
 from myagent.protocol import AssistantTurn, ToolCall, ToolResult, ToolResultsMessage, TurnEnd, UserMessage
 from myagent.provider import ProviderError
+from myagent.providers.deepseek import DeepSeekProvider
 from myagent.providers.minimax import MiniMaxProvider
 from myagent.providers.qwen import QwenProvider
 
 
-@pytest.fixture(params=["minimax", "qwen"])
+@pytest.fixture(params=["minimax", "qwen", "deepseek"])
 def adapter(request):
     name = request.param
-    factory = "myagent.providers.minimax.Anthropic" if name == "minimax" else "myagent.providers.qwen.OpenAI"
-    cls = MiniMaxProvider if name == "minimax" else QwenProvider
+    factory = "myagent.providers.minimax.Anthropic" if name == "minimax" else "myagent.providers.chat_completions.OpenAI"
+    cls = {"minimax": MiniMaxProvider, "qwen": QwenProvider, "deepseek": DeepSeekProvider}[name]
     with patch(factory) as client:
         provider = cls("fixture-key", "http://localhost", "fixture-model")
         create = client.return_value.messages.create if name == "minimax" else client.return_value.chat.completions.create
@@ -55,6 +57,7 @@ def test_history_replay_preserves_ids_results_and_provider_payload(adapter):
     create.return_value = response(calls)
     history = [UserMessage("first task")]
     turn = provider.respond("system", history, [])
+    assert turn.provider == name
     assert turn.tool_calls == calls
     assert turn.end is TurnEnd.TOOL_CALLS
     history.extend([turn, ToolResultsMessage((ToolResult("one", "a"), ToolResult("two", "denied", True))), UserMessage("followup")])
@@ -75,6 +78,43 @@ def test_history_replay_preserves_ids_results_and_provider_payload(adapter):
         assert wire[0]["content"] == "updated system"
         assert wire[2]["reasoning_content"] == "opaque fixture"
         assert [item["tool_call_id"] for item in wire[3:5]] == ["one", "two"]
+
+
+def test_deepseek_sdk_sends_native_tool_history_on_wire():
+    requests = []
+
+    def respond(request):
+        assert request.url == "https://api.deepseek.com/chat/completions"
+        requests.append(json.loads(request.content))
+        message = {"role": "assistant", "content": "done"}
+        if len(requests) == 1:
+            message = {
+                "role": "assistant", "content": None, "reasoning_content": "opaque fixture",
+                "tool_calls": [{
+                    "id": "one", "type": "function",
+                    "function": {"name": "read_file", "arguments": '{"path":"a.py"}'},
+                }],
+            }
+        return httpx.Response(200, json={
+            "id": "fixture", "created": 0, "object": "chat.completion", "model": "deepseek-flash",
+            "choices": [{"index": 0, "finish_reason": "tool_calls" if len(requests) == 1 else "stop", "message": message}],
+        })
+
+    tools = [{"name": "read_file", "description": "Read", "input_schema": {"type": "object"}}]
+    history = [UserMessage("read")]
+    with httpx.Client(transport=httpx.MockTransport(respond)) as http, patch(
+        "myagent.providers.chat_completions.OpenAI", side_effect=lambda **kwargs: OpenAI(http_client=http, **kwargs),
+    ):
+        provider = DeepSeekProvider("fixture", "https://api.deepseek.com", "deepseek-flash")
+        turn = provider.respond("system", history, tools)
+        history.extend([turn, ToolResultsMessage((ToolResult("one", "file contents"),))])
+        assert provider.respond("system", history, tools).text == "done"
+
+    assert requests[0]["tools"][0]["function"]["parameters"] == tools[0]["input_schema"]
+    assistant, result = requests[1]["messages"][-2:]
+    assert assistant["reasoning_content"] == "opaque fixture"
+    assert assistant["tool_calls"][0]["id"] == "one"
+    assert result == {"role": "tool", "tool_call_id": "one", "content": "file contents"}
 
 
 def test_same_provider_can_serve_independent_sessions_without_leaking_history(adapter):
@@ -119,7 +159,7 @@ def test_adapters_normalize_end_independently_of_tool_presence(adapter, end, min
 
 @pytest.mark.parametrize("arguments", ["{broken", "[]", "null", '"text"'])
 def test_qwen_invalid_json_is_an_explicit_tool_error(arguments):
-    with patch("myagent.providers.qwen.OpenAI") as client:
+    with patch("myagent.providers.chat_completions.OpenAI") as client:
         provider = QwenProvider("fixture-key", "http://localhost", "fixture-model")
         client.return_value.chat.completions.create.return_value = ChatCompletion.model_validate({
             "id": "cmpl", "created": 0, "object": "chat.completion", "model": "test",

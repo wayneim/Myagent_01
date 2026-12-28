@@ -72,3 +72,7 @@ provider_registry.register(ProviderSpec(
     "qwen", "QWEN", "qwen-plus", "https://dashscope.aliyuncs.com/compatible-mode/v1",
     "myagent.providers.qwen:QwenProvider",
 ))
+provider_registry.register(ProviderSpec(
+    "deepseek", "DEEPSEEK", "deepseek-flash", "https://api.deepseek.com",
+    "myagent.providers.deepseek:DeepSeekProvider",
+))

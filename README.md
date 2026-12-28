@@ -29,6 +29,7 @@ python -m venv venv
 
 - MiniMax：`MYAGENT_PROVIDER=minimax`，设置 `MINIMAX_API_KEY`，按所用模型配置 `MINIMAX_MODEL`、`MINIMAX_BASE_URL`。
 - Qwen：`MYAGENT_PROVIDER=qwen`，设置 `QWEN_API_KEY`，可设置 `QWEN_MODEL`、`QWEN_BASE_URL`。
+- DeepSeek：`MYAGENT_PROVIDER=deepseek`，设置 `DEEPSEEK_API_KEY`。默认模型为 `deepseek-flash`，默认地址为 `https://api.deepseek.com`，可通过 `DEEPSEEK_MODEL` 和 `DEEPSEEK_BASE_URL` 覆盖。工具调用后的请求会保留原始助手消息中的 `reasoning_content`。见 [DeepSeek 官方配置](https://api-docs.deepseek.com/) 和 [思考模式](https://api-docs.deepseek.com/guides/thinking_mode/)。
 
 未指定 `MYAGENT_PROVIDER` 时默认使用 MiniMax，不会根据其他厂商的 Key 自动切换。所选厂商的 Key 未配置或只有空白时，启动会提示 `.env` / 环境变量配置方式并以状态码 2 退出，不发送模型请求。模型名和地址也不能为空。
 
@@ -144,7 +145,7 @@ JSON 事件模式只接受一次性任务，默认不进行交互审批，需审
 2. `session.py`：内存历史与会话 ID。
 3. `core.py`：追加消息、请求模型、执行工具、继续或停止。
 4. `tools/executor.py`：校验参数、逐资源授权、执行与错误返回。
-5. `providers/`：将同一份会话翻译成两种厂商协议。
+5. `providers/`：MiniMax 使用 Messages API，Qwen 和 DeepSeek 共用 Chat Completions 适配器。
 6. `cli/repl.py`：会话切换、审批入口和事件展示。
 
 不需要 API Key 的完整练习：

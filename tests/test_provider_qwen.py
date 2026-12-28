@@ -9,7 +9,7 @@ from myagent.protocol import ToolResult, ToolResultsMessage, UserMessage
 
 
 def test_qwen_provider_converts_tool_definitions() -> None:
-    with patch("myagent.providers.qwen.OpenAI") as mock_openai:
+    with patch("myagent.providers.chat_completions.OpenAI") as mock_openai:
         mock_client = MagicMock()
         mock_openai.return_value = mock_client
         mock_response = MagicMock()
@@ -38,7 +38,7 @@ def test_qwen_provider_converts_tool_definitions() -> None:
 
 
 def test_qwen_provider_parses_tool_calls() -> None:
-    with patch("myagent.providers.qwen.OpenAI") as mock_openai:
+    with patch("myagent.providers.chat_completions.OpenAI") as mock_openai:
         mock_client = MagicMock()
         mock_openai.return_value = mock_client
         mock_response = MagicMock()
@@ -61,7 +61,7 @@ def test_qwen_provider_parses_tool_calls() -> None:
 
 
 def test_qwen_provider_appends_tool_results() -> None:
-    with patch("myagent.providers.qwen.OpenAI") as mock_openai:
+    with patch("myagent.providers.chat_completions.OpenAI") as mock_openai:
         mock_client = MagicMock()
         mock_openai.return_value = mock_client
         mock_response = MagicMock()
@@ -82,7 +82,7 @@ def test_qwen_provider_appends_tool_results() -> None:
 
 
 def test_qwen_provider_includes_system_message() -> None:
-    with patch("myagent.providers.qwen.OpenAI") as mock_openai:
+    with patch("myagent.providers.chat_completions.OpenAI") as mock_openai:
         mock_client = MagicMock()
         mock_openai.return_value = mock_client
         mock_response = MagicMock()
