@@ -21,7 +21,8 @@ class ShellTool(Tool):
         try:
             result = backend.run(arguments["command"], context.workspace, int(arguments.get("timeout_seconds", 30)))
             content = f"exit_code={result.exit_code}\nsandboxed={result.sandboxed}\n{result.stdout}\n{result.stderr}"
-            return ToolResult(call_id, content[: context.max_output_chars], result.exit_code != 0)
+            return ToolResult(call_id, content[: context.max_output_chars], result.exit_code != 0,
+                              {"truncated": len(content) > context.max_output_chars})
         except Exception as exc:  # backend errors are returned to the model as tool failures
             return ToolResult(call_id, f"bash failed: {exc}", True)
 

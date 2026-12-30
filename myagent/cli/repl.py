@@ -15,13 +15,50 @@ from myagent.security.permissions import CliApprovalHandler
 from myagent.tools.hooks import ToolExecutionEvent
 
 
-def _print_event(event: AgentEvent) -> None:
+def _one_line(value: str, limit: int) -> str:
+    """Keep paths and error previews on one line, including control characters."""
+    text = "".join(char if char.isprintable() else repr(char)[1:-1] for char in value[:limit])
+    return text if len(text) <= limit and len(value) <= limit else text[:limit] + "…"
+
+
+def _print_tool_result(event: AgentEvent, *, verbose: bool) -> None:
+    data = event.data
+    name = _one_line(data["name"], 80)
+    content = data["content"]
+    metadata = data["metadata"]
+    parts = [f"[{name}] {'失败' if data['is_error'] else '成功'}"]
+    if data["is_error"]:
+        if not verbose and content:
+            parts.append(_one_line(content, 240))
+    elif name == "read_file" and {"path", "start_line", "end_line"} <= metadata.keys():
+        parts.append(_one_line(metadata["path"], 160))
+        start, end = metadata["start_line"], metadata["end_line"]
+        parts.append(f"第 {start}–{end} 行" if start <= end else "无可读行")
+    elif name in {"grep", "glob"} and "count" in metadata:
+        unit = "条匹配" if name == "grep" else "个文件"
+        parts.append(f"{metadata['count']} {unit}")
+    elif name in {"edit_file", "write_file", "apply_patch"} and "modified_files" in metadata:
+        changed = metadata["modified_files"]
+        if "path" in metadata:
+            parts.append(_one_line(metadata["path"], 160))
+        parts.append(f"已修改 {len(changed)} 个文件" if changed else "内容未变")
+
+    if metadata.get("truncated"):
+        parts.append("工具结果已截断")
+    elif content and not verbose and not data["is_error"]:
+        parts.append("正文已省略")
+    print("  ".join(parts))
+    if verbose and content:
+        print(content)
+
+
+def _print_event(event: AgentEvent, *, verbose_tools: bool = False) -> None:
     if event.type is EventType.ASSISTANT_TURN and event.data.get("text"):
         print(event.data["text"])
     elif event.type is EventType.TOOL_REQUESTED:
         print(f"[tool] {event.data['name']}")
     elif event.type is EventType.TOOL_COMPLETED:
-        print(f"[tool result] {event.data['content']}")
+        _print_tool_result(event, verbose=verbose_tools)
     elif event.type in {EventType.ERROR, EventType.TASK_CANCELLED}:
         print(f"[error] {event.data['message']}")
     changes = event.data.get("git_changes")
@@ -71,6 +108,7 @@ def main() -> int:
     parser.add_argument("task", nargs="?", help="One-shot task")                # 可选的一次性任务指令，提供则执行完退出，不进入循环
     parser.add_argument("--workspace", type=Path, default=None)
     parser.add_argument("--json-events", action="store_true")                   # 开启后所有事件输出 JSON 格式
+    parser.add_argument("--verbose-tools", action="store_true", help="Show tool result bodies in text mode")
     parser.add_argument("--log-tools", action="store_true", help="Log authorized tool executions to stderr")
     parser.add_argument(
         "--approval-mode", choices=("auto", "interactive", "deny"), default="auto",
@@ -81,8 +119,14 @@ def main() -> int:
     args = parser.parse_args()
     if args.json_events and not args.task:
         parser.error("--json-events requires a one-shot task")
+
     # 打印事件
-    handler = lambda event: print(json.dumps({"type": event.type.value, "data": event.data}, default=str)) if args.json_events else _print_event(event)
+    def handler(event: AgentEvent) -> None:
+        if args.json_events:
+            print(json.dumps({"type": event.type.value, "data": event.data}, default=str))
+        else:
+            _print_event(event, verbose_tools=args.verbose_tools)
+
     approval_handler = _approval_handler(args.approval_mode, args.json_events)
     try:
         config = replace(AgentConfig.from_environment(args.workspace), allow_unsandboxed_shell=args.allow_unsandboxed_shell)

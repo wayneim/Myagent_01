@@ -80,6 +80,7 @@ S0 and S1 implement the development environment and a reliable offline single-ag
 - Shell is disabled by default. `--allow-unsandboxed-shell` enables local execution with one-time approval for every command.
 - Current local execution has no network enforcement or environment isolation.
 - Prefer exact replacements for small edits and structured patches for multi-file changes.
+- Preserve existing comments and docstrings verbatim, including Chinese explanations and TODOs. Move them with the code they describe. If behavior changes, add a clarification alongside the original. Review the diff for removed comments before finishing.
 - Use FakeProviders and scratch workspaces for reproducible regression tests. Do not load real secrets or invoke paid APIs for routine tests.
 - Check git status before and after substantive work. No unsolicited commit, push, multi-agent delegation or recurring automation.
 
@@ -97,6 +98,6 @@ S0 and S1 implement the development environment and a reliable offline single-ag
 
 ## Next step: S3 task Todo
 
-S2 acceptance passed with a real Qwen run in a disposable Git repository. S3 tool execution Hooks are implemented. The 2026-12-28 full offline run passed 277 tests with no skips, including DeepSeek SDK replay over mock HTTP. See the progress checklist and acceptance evidence in [Myagent_plan.md](Myagent_plan.md).
+S2 acceptance passed with a real Qwen run in a disposable Git repository. S3 tool execution Hooks and terminal summaries are implemented. Text mode shows a summary per tool result. `--verbose-tools` expands the returned body. JSON `tool_completed` events retain content and include the tool name and metadata. The 2026-12-30 full offline run passed 294 tests with no skips. See [Myagent_plan.md](Myagent_plan.md).
 
 Add task Todo to show the steps and progress of one agent run. Add Skills in a separate step.

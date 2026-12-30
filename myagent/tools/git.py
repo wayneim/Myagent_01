@@ -22,7 +22,8 @@ class GitTool(Tool):
         try:
             completed = subprocess.run(self.command, cwd=context.workspace, capture_output=True, text=True, timeout=20, check=False)
             output = (completed.stdout + completed.stderr).strip()
-            return ToolResult(call_id, output[: context.max_output_chars], completed.returncode != 0)
+            return ToolResult(call_id, output[: context.max_output_chars], completed.returncode != 0,
+                              {"truncated": len(output) > context.max_output_chars})
         except (OSError, subprocess.TimeoutExpired) as exc:
             return ToolResult(call_id, f"git failed: {exc}", True)
 

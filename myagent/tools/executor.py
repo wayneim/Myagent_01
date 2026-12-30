@@ -87,4 +87,5 @@ class ToolExecutor:
                     pass
 
     def _error(self, call: ToolCall, kind: str, message: str) -> ToolResult:
-        return ToolResult(call.call_id, message[: self.context.max_output_chars], True, {"kind": kind})
+        limit = self.context.max_output_chars
+        return ToolResult(call.call_id, message[:limit], True, {"kind": kind, "truncated": len(message) > limit})

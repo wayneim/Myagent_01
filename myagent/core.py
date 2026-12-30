@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Callable
@@ -122,10 +123,17 @@ class Agent:
                     cancelled = True
                     result = ToolResult(call.call_id, "Task interrupted; side effects may have occurred", True)
                 results.append(result)
-                
+
                 # TODO 读取文件时会将整个文件输出到终端，考虑是否需要改进
+                # 已处理：普通终端默认显示摘要，详细模式展开正文。
                 try:
-                    self._emit(session, AgentEvent(EventType.TOOL_COMPLETED, {"call_id": result.call_id, "is_error": result.is_error, "content": result.content}))
+                    self._emit(session, AgentEvent(EventType.TOOL_COMPLETED, {
+                        "name": call.name,
+                        "call_id": result.call_id,
+                        "is_error": result.is_error,
+                        "content": result.content,
+                        "metadata": deepcopy(result.metadata),
+                    }))
                 except KeyboardInterrupt:
                     cancelled = True
             # Close every declared call even on cancellation, preserving replay order.

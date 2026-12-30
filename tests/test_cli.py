@@ -142,6 +142,75 @@ def test_json_default_approval_denial_still_allows_reads(monkeypatch, tmp_path, 
     assert 'readable' in result['content']
 
 
+@pytest.mark.parametrize("flags", [[], ["--verbose-tools"], ["--json-events"], ["--json-events", "--verbose-tools"]])
+@pytest.mark.parametrize("size", [10, 30_000])
+def test_read_display_preserves_model_input(monkeypatch, tmp_path, capsys, flags, size):
+    body = "private-text-" + "x" * size
+    (tmp_path / "source.txt").write_text(f"first\n{body}\nlast", encoding="utf-8")
+    monkeypatch.setattr("sys.argv", ["myagent", *flags, "read"])
+    provider = MagicMock()
+    provider.respond.side_effect = [
+        AssistantTurn(tool_calls=(ToolCall("one", "read_file", {
+            "path": "source.txt", "start_line": 2, "end_line": 2,
+        }),)),
+        AssistantTurn("finished"),
+    ]
+    with (
+        patch("myagent.cli.repl.AgentConfig.from_environment", return_value=config(tmp_path)),
+        patch("myagent.runtime.provider_registry.create", return_value=provider),
+    ):
+        assert main() == 0
+
+    result = provider.respond.call_args.args[1][-2].results[0]
+    assert "2: private-text-" in result.content
+    assert "first" not in result.content and "last" not in result.content
+    truncated = size > config(tmp_path).max_tool_output_chars
+    assert result.metadata["truncated"] == truncated
+    output = capsys.readouterr().out
+    if "--json-events" in flags:
+        events = [json.loads(line) for line in output.splitlines()]
+        data = next(event["data"] for event in events if event["type"] == "tool_completed")
+        assert data == {
+            "name": "read_file", "call_id": "one", "is_error": False,
+            "content": result.content, "metadata": result.metadata,
+        }
+    else:
+        summary = output.splitlines()[0]
+        assert summary.startswith("[read_file] 成功  source.txt  第 2–2 行")
+        assert ("工具结果已截断" in summary) == truncated
+        if "--verbose-tools" in flags:
+            assert result.content in output
+        else:
+            assert "private-text-" not in output and "sha256=" not in output
+            assert ("正文已省略" in summary) == (not truncated)
+
+
+def test_text_summary_search_and_errors(monkeypatch, tmp_path, capsys):
+    (tmp_path / "source.txt").write_text("match one\nmatch two", encoding="utf-8")
+    monkeypatch.setattr("sys.argv", ["myagent", "--approval-mode", "deny", "inspect"])
+    provider = MagicMock()
+    provider.respond.side_effect = [
+        AssistantTurn(tool_calls=(
+            ToolCall("a", "grep", {"pattern": "match"}),
+            ToolCall("b", "glob", {"pattern": "*.txt"}),
+            ToolCall("c", "read_file", {"path": "missing.txt"}),
+            ToolCall("d", "write_file", {"path": "new.txt", "content": "blocked"}),
+        )),
+        AssistantTurn("finished"),
+    ]
+    with (
+        patch("myagent.cli.repl.AgentConfig.from_environment", return_value=config(tmp_path)),
+        patch("myagent.runtime.provider_registry.create", return_value=provider),
+    ):
+        assert main() == 0
+    output = capsys.readouterr().out
+    assert "[grep] 成功  2 条匹配" in output and "match one" not in output
+    assert "[glob] 成功  1 个文件" in output and "source.txt" not in output
+    assert "[read_file] 失败" in output and "missing.txt" in output
+    assert "[write_file] 失败" in output and "Permission denied" in output
+    assert not (tmp_path / "new.txt").exists()
+
+
 def test_tool_hook_logs_stderr_alongside_json_events(monkeypatch, tmp_path, capsys):
     (tmp_path / 'source.txt').write_text('fixture contents', encoding='utf-8')
     monkeypatch.setattr('sys.argv', ['myagent', '--json-events', '--log-tools', 'read and write files'])

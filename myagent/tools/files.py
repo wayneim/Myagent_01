@@ -60,6 +60,14 @@ class ReadFileTool(FileTool):
         return arguments.get("path", "")
 
 
+def _search_result(call_id: str, items: list[str], limit: int, *, truncated: bool = False) -> ToolResult:
+    content = "\n".join(items)
+    return ToolResult(call_id, content[:limit], metadata={
+        "count": len(items),
+        "truncated": truncated or len(content) > limit,
+    })
+
+
 """
 文件路径搜索工具，按通配符查找工作区中的文件
 """
@@ -72,11 +80,11 @@ class GlobTool(Tool):
             paths: list[str] = []
             size = 0
             for relative in _search_files(arguments.get("pattern", "**/*"), access, self.spec.action):
+                size += len(relative) + bool(paths)
                 paths.append(relative)
-                size += len(relative) + 1
-                if len(paths) >= context.max_search_results or size >= context.max_output_chars:
-                    return ToolResult(call_id, "\n".join(paths)[: context.max_output_chars], metadata={"truncated": True})
-            return ToolResult(call_id, "\n".join(paths))
+                if len(paths) >= context.max_search_results or size > context.max_output_chars:
+                    return _search_result(call_id, paths, context.max_output_chars, truncated=True)
+            return _search_result(call_id, paths, context.max_output_chars)
         except (OSError, ValueError, KeyError) as exc:
             return ToolResult(call_id, f"glob failed: {exc}", True)
 
@@ -96,9 +104,10 @@ class GrepTool(Tool):
             access = file_access_for(context)
             matches: list[str] = []
             size = 0
+            truncated = False
             for index, relative in enumerate(_search_files(arguments.get("glob", "**/*"), access, self.spec.action)):
                 if index >= context.max_search_files:
-                    return ToolResult(call_id, "\n".join(matches), metadata={"truncated": True})
+                    return _search_result(call_id, matches, context.max_output_chars, truncated=True)
                 try:
                     path = access.resolve("read", relative) # 获取实际目标路径
                     with path.open("rb") as raw:
@@ -110,14 +119,16 @@ class GrepTool(Tool):
                         with io.TextIOWrapper(raw, encoding="utf-8") as stream: # 二进制流转文本流
                             for number, line in enumerate(stream, 1):
                                 if expression.search(line):     # 正则搜索内容
-                                    match = f"{relative}:{number}:{line.rstrip()[:1_000]}"
+                                    text = line.rstrip()
+                                    truncated |= len(text) > 1_000
+                                    match = f"{relative}:{number}:{text[:1_000]}"
+                                    size += len(match) + bool(matches)
                                     matches.append(match)
-                                    size += len(match) + 1
-                                    if len(matches) >= context.max_search_results or size >= context.max_output_chars:
-                                        return ToolResult(call_id, "\n".join(matches)[: context.max_output_chars], metadata={"truncated": True})
+                                    if len(matches) >= context.max_search_results or size > context.max_output_chars:
+                                        return _search_result(call_id, matches, context.max_output_chars, truncated=True)
                 except (OSError, UnicodeDecodeError):
                     continue
-            return ToolResult(call_id, "\n".join(matches))
+            return _search_result(call_id, matches, context.max_output_chars, truncated=truncated)
         except (OSError, ValueError, KeyError, re.error) as exc:
             return ToolResult(call_id, f"grep failed: {exc}", True)
 
@@ -166,6 +177,7 @@ def _execute_change(call_id: str, kind: str, arguments: dict[str, Any], context:
         digest = content_hash(content)
         verb = ("Updated" if kind == "edit" else "Wrote") if changed else "Unchanged"
         return ToolResult(call_id, f"{verb} {arguments['path']}\nsha256={digest}", metadata={
+            "path": arguments["path"],
             "sha256": digest, "modified_files": [str(path.relative_to(access.resolver.root))] if changed else [],
         })
     except (OSError, KeyError, ValueError, ValidationError) as exc:

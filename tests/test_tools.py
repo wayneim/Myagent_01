@@ -66,6 +66,17 @@ def test_search_result_limits_stop_collection(tmp_path):
     assert len(grep.content.splitlines()) == 2
     assert len(glob.content.splitlines()) == 2
     assert grep.metadata['truncated'] and glob.metadata['truncated']
+    assert grep.metadata["count"] == glob.metadata["count"] == 2
+
+
+def test_search_marks_only_actual_character_truncation(tmp_path):
+    (tmp_path / "a.txt").write_text("x" * 1001, encoding="utf-8")
+    context = ExecutionContext(tmp_path, read_permissions(), max_output_chars=5)
+    glob = GlobTool().execute("one", {"pattern": "*.txt"}, context)
+    assert glob.content == "a.txt" and not glob.metadata["truncated"]
+    context.max_output_chars = 2000
+    grep = GrepTool().execute("two", {"pattern": "x"}, context)
+    assert grep.metadata == {"count": 1, "truncated": True}
 
 
 def test_search_does_not_follow_file_link_outside_workspace(tmp_path):

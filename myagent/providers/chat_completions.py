@@ -93,7 +93,7 @@ class ChatCompletionsProvider(LLMProvider):
             elif isinstance(message, AssistantTurn):
                 if message.provider == self.provider_name and message.provider_message is not None:
                     # Preserve native fields such as reasoning_content during tool replay.
-                    history.append(deepcopy(message.provider_message))
+                    history.append(deepcopy(message.provider_message))      # 优先使用llm返回的信息，原样传回
                 else:
                     payload = {"role": "assistant", "content": message.text or None}
                     if message.tool_calls:
