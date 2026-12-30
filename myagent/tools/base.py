@@ -35,12 +35,12 @@ class ExecutionContext:
     file_access: FileAccess | None = None  # Per-call authorization, supplied by ToolExecutor.
 
 
-def file_access_for(context: ExecutionContext) -> FileAccess:
+def file_access_for(context: ExecutionContext, *, allow_sensitive_read: bool = False) -> FileAccess:
     """Direct callers get a fresh operation scope; do not cache it on shared context."""
     if context.file_access is not None:
         return context.file_access
     resolver = context.workspace_resolver or WorkspaceResolver(Path(context.workspace))
-    return FileAccess(resolver, context.permission_engine)
+    return FileAccess(resolver, context.permission_engine, allow_sensitive_read=allow_sensitive_read)
 
 
 class Tool(ABC):
@@ -63,5 +63,7 @@ class Tool(ABC):
 
 
 class FileTool(Tool):
+    allow_sensitive_read = False
+
     def file_resources(self, arguments: dict[str, Any]) -> list[str]:
         return self.resources(arguments)

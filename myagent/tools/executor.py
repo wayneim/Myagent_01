@@ -12,7 +12,7 @@ from myagent.protocol import ToolCall, ToolResult
 from myagent.security.file_access import FileAccessDenied
 from myagent.security.permissions import PermissionEngine
 
-from .base import ExecutionContext, Tool, file_access_for
+from .base import ExecutionContext, FileTool, Tool, file_access_for
 from .hooks import ToolExecutionEvent, ToolHook, ToolOutcome
 from .registry import ToolRegistry
 
@@ -37,7 +37,9 @@ class ToolExecutor:
             Draft202012Validator(tool.spec.parameters).validate(call.arguments)                                             # 校验参数是否正确（是否有必填参数等）
             # Always allocate a new scope, even when the executor/context is reused.
             context = replace(self.context, permission_engine=self.permissions, file_access=None)
-            context.file_access = file_access_for(context)
+            context.file_access = file_access_for(
+                context, allow_sensitive_read=isinstance(tool, FileTool) and tool.allow_sensitive_read,
+            )
             file_resources = tool.file_resources(call.arguments)
             if file_resources is not None:
                 context.file_access.authorize_many(tool.spec.action, file_resources)

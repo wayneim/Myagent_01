@@ -45,6 +45,7 @@ def build_agent(
     resolver = WorkspaceResolver(config.workspace)
     rules = [
         PermissionRule("read", "*", PermissionEffect.ALLOW),
+        PermissionRule("list", "*", PermissionEffect.ALLOW),
     ]
     if mode == "build":
         rules.append(PermissionRule("edit", "*", PermissionEffect.ASK))

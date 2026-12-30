@@ -1,6 +1,7 @@
 """Authorization checks use scratch files and recording approvals, never real APIs."""
 
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
@@ -209,6 +210,74 @@ def test_search_filters_aliases_of_denied_targets(tmp_path, tool, args):
     assert "public" in result.content
     assert "private" not in result.content
     assert "alias.txt" not in result.content
+
+
+def test_glob_lists_sensitive_names_without_reading_and_respects_list_deny(tmp_path, monkeypatch):
+    (tmp_path / ".env").write_text("fixture", encoding="utf-8")
+    (tmp_path / ".env.local").write_text("fixture", encoding="utf-8")
+    approvals = Approvals(answer=False)
+    permissions = policy(PermissionRule("list", ".env.local", PermissionEffect.DENY), approvals=approvals)
+    monkeypatch.setattr(Path, "open", lambda *args, **kwargs: pytest.fail("Unexpected file open"))
+    result = executor(tmp_path, GlobTool(), permissions).execute(ToolCall("list", "glob", {"pattern": "**/*"}))
+    assert result.content == ".env"
+    assert approvals.calls == []
+
+
+@pytest.mark.parametrize("direct", [True, False])
+def test_sensitive_read_requires_approval_each_call(tmp_path, monkeypatch, direct):
+    target = tmp_path / ".env"
+    target.write_text("FIXTURE=value", encoding="utf-8")
+    approvals = Approvals()
+    permissions = policy(approvals=approvals)
+    tool = ReadFileTool()
+    runner = executor(tmp_path, tool, permissions)
+    context = ExecutionContext(tmp_path, permissions)
+    reads = []
+    original = Path.read_bytes
+
+    def record_read(path):
+        reads.append(path)
+        return original(path)
+
+    monkeypatch.setattr(Path, "read_bytes", record_read)
+    for index, path in enumerate(("./.env", str(target))):
+        approvals.answer = index == 0
+        call = ToolCall(str(index), "read_file", {"path": path})
+        result = tool.execute(call.call_id, call.arguments, context) if direct else runner.execute(call)
+        assert result.is_error == (index == 1)
+        assert ("FIXTURE=value" in result.content) == (index == 0)
+    assert reads == [target]
+    assert len(approvals.calls) == 2
+    assert all("发送给当前模型" in display for _, display in approvals.calls)
+
+
+def test_sensitive_read_deny_wins_before_approval(tmp_path):
+    (tmp_path / ".env").write_text("fixture", encoding="utf-8")
+    approvals = Approvals()
+    permissions = policy(PermissionRule("read", ".env", PermissionEffect.DENY), approvals=approvals)
+    result = executor(tmp_path, ReadFileTool(), permissions).execute(ToolCall("one", "read_file", {"path": ".env"}))
+    assert result.metadata["kind"] == "permission_denied"
+    assert approvals.calls == []
+
+
+def test_sensitive_alias_rechecked_after_approval(tmp_path):
+    target = tmp_path / ".env"
+    target.write_text("fixture", encoding="utf-8")
+    alias = tmp_path / "alias.txt"
+    link_or_skip(alias, target)
+    other = tmp_path / "other.txt"
+    other.write_text("other", encoding="utf-8")
+
+    def retarget():
+        alias.unlink()
+        alias.symlink_to(other)
+
+    approvals = Approvals(on_approve=retarget)
+    permissions = policy(approvals=approvals)
+    result = executor(tmp_path, ReadFileTool(), permissions).execute(ToolCall("one", "read_file", {"path": alias.name}))
+    assert result.is_error and "target changed" in result.content.lower()
+    assert len(approvals.calls) == 1
+    assert "alias.txt -> .env" in approvals.calls[0][1]
 
 
 @pytest.mark.parametrize("tool,args", [

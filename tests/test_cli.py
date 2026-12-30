@@ -177,3 +177,29 @@ def test_json_still_requires_one_shot_task(monkeypatch, capsys):
         main()
     assert error.value.code == 2
     assert 'requires a one-shot task' in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("mode,approved", [("auto", False), ("interactive", True)])
+def test_json_sensitive_read_requires_terminal_confirmation(monkeypatch, tmp_path, capsys, mode, approved):
+    (tmp_path / ".env").write_text("FIXTURE=value", encoding="utf-8")
+    monkeypatch.setattr("sys.argv", ["myagent", "--json-events", "--approval-mode", mode, "read config"])
+    provider = MagicMock()
+    provider.respond.side_effect = [
+        AssistantTurn(tool_calls=(ToolCall("one", "read_file", {"path": ".env"}),)),
+        AssistantTurn("finished"),
+    ]
+    with (
+        patch("myagent.cli.repl.AgentConfig.from_environment", return_value=config(tmp_path)),
+        patch("myagent.runtime.provider_registry.create", return_value=provider),
+        patch("myagent.cli.repl.sys.stdin.isatty", return_value=True),
+        patch("myagent.cli.repl.sys.stderr.isatty", return_value=True),
+        patch("builtins.input", return_value="y") as read,
+    ):
+        assert main() == 0
+    output = capsys.readouterr()
+    events = [json.loads(line) for line in output.out.splitlines()]
+    result = next(event["data"] for event in events if event["type"] == "tool_completed")
+    assert result["is_error"] == (not approved)
+    assert ("FIXTURE=value" in result["content"]) == approved
+    assert ("发送给当前模型" in output.err) == approved
+    assert read.call_count == int(approved)

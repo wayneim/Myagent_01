@@ -31,6 +31,7 @@ def test_edit_replaces_one_match(tmp_path: Path) -> None:
 
 def test_search_uses_sensitive_path_checks_and_ignores_binary_files(tmp_path):
     (tmp_path / '.env').write_text('SENTINEL=secret', encoding='utf-8')
+    (tmp_path / '.env.local').write_text('SENTINEL=secret', encoding='utf-8')
     (tmp_path / '.env.private').mkdir()
     (tmp_path / '.env.private' / 'nested.txt').write_text('SENTINEL=secret', encoding='utf-8')
     (tmp_path / 'visible.txt').write_text('SENTINEL=public', encoding='utf-8')
@@ -41,7 +42,7 @@ def test_search_uses_sensitive_path_checks_and_ignores_binary_files(tmp_path):
     assert 'public' in grep.content
     assert 'secret' not in grep.content
     assert 'binary' not in grep.content
-    assert '.env' not in glob.content
+    assert set(glob.content.splitlines()) == {'.env', '.env.local', 'visible.txt', 'binary.dat'}
 
 
 @pytest.mark.parametrize('tool,args', [(GlobTool(), {'pattern': '../*'}), (GrepTool(), {'pattern': 'x', 'glob': '../*'})])

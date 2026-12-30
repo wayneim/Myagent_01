@@ -71,6 +71,11 @@ class PermissionEngine:
             except ValueError:
                 pass  # Different Windows drives have no relative spelling.
         effect = default
+        if action == "list":
+            # Preserve existing read restrictions unless a list rule overrides ASK or ALLOW.
+            effect = self.evaluate("read", resource, default=PermissionEffect.ALLOW, workspace_root=workspace_root)
+            if effect is PermissionEffect.DENY:
+                return effect
         for rule in self._rules:    # 按action匹配规则
             if rule.action not in ("*", action):
                 continue

@@ -26,14 +26,18 @@ class WorkspaceResolver:
             candidate.relative_to(self.root)
         except ValueError as exc:
             raise WorkspaceViolation(f"Path outside workspace: {value}") from exc
-        if not allow_sensitive and (self._is_sensitive(requested) or self._is_sensitive(candidate)):
+        # Only a file name may be exposed. Protected directory components stay blocked.
+        if self.is_sensitive(requested.parent) or self.is_sensitive(candidate.parent):
             raise WorkspaceViolation(f"Sensitive path is protected: {value}")
+        if self.is_sensitive(requested) or self.is_sensitive(candidate):
+            if not allow_sensitive or not candidate.is_file():
+                raise WorkspaceViolation(f"Sensitive path is protected: {value}")
         return candidate
 
-    def _is_sensitive(self, path: Path) -> bool:
-        return any(fnmatchcase(part.casefold(), pattern.casefold()) for part in path.parts for pattern in self.sensitive_names)
+    def is_sensitive(self, path: Path) -> bool:
+        return any(fnmatchcase(part.casefold(), pattern.casefold()) for part in path.parts for pattern in self.sensitive_names) # 判断路径部分是否符合通配符
 
-    def iter_files(self, pattern: str) -> Iterator[Path]:
+    def iter_files(self, pattern: str, *, allow_sensitive: bool = False) -> Iterator[Path]:
         """Search results obey the same path rules as direct reads, including symlinks."""
         query = Path(pattern)
         # 是否为绝对路径；是否包含盘符；是否含有返回上级目录的路径段（保守控制，防止遍历工作目录外的文件）
@@ -45,7 +49,7 @@ class WorkspaceResolver:
             if any(part in ignored or part.endswith(".egg-info") for part in relative.parts):
                 continue
             try:
-                resolved = self.resolve(str(relative))  # 解析真实路径，判断是否在工作区内
+                resolved = self.resolve(str(relative), allow_sensitive=allow_sensitive)
                 if resolved.is_file():
                     yield path
             except (WorkspaceViolation, OSError):

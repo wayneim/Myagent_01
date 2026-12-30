@@ -20,12 +20,12 @@ from myagent.security.file_access import FileAccess, FileAccessDenied, FileTarge
 """
 根据通配符找文件，校验权限，并返回相对路径
 """
-def _search_files(pattern: str, access: FileAccess) -> Iterator[str]:
+def _search_files(pattern: str, access: FileAccess, action: str) -> Iterator[str]:
     resolver = access.resolver
-    for path in resolver.iter_files(pattern):   # 按 pattern 找候选文件
+    for path in resolver.iter_files(pattern, allow_sensitive=action == "list"):  # 按 pattern 找候选文件
         relative = str(path.relative_to(resolver.root))
         try:
-            access.resolve("read", relative)    # 检查读取权限
+            access.resolve(action, relative)    # 检查读取权限
         except (FileAccessDenied, FileTargetChangedError):
             continue
         yield relative                          # 返回相对路径
@@ -34,12 +34,13 @@ def _search_files(pattern: str, access: FileAccess) -> Iterator[str]:
 文件读取工具
 """
 class ReadFileTool(FileTool):
+    allow_sensitive_read = True
     # 类属性赋值
     spec = ToolSpec("read_file", "Read UTF-8 text and return its full-file SHA-256 for expected_hash on edits, even when reading a line range.", {"type": "object", "properties": {"path": {"type": "string"}, "start_line": {"type": "integer"}, "end_line": {"type": "integer"}}, "required": ["path"]}, "read")
 
     def execute(self, call_id: str, arguments: dict[str, Any], context: ExecutionContext) -> ToolResult:
         try:
-            access = file_access_for(context)
+            access = file_access_for(context, allow_sensitive_read=self.allow_sensitive_read)
             path = access.resolve("read", arguments["path"])
             data = path.read_bytes()
             digest = content_hash(data)
@@ -63,14 +64,14 @@ class ReadFileTool(FileTool):
 文件路径搜索工具，按通配符查找工作区中的文件
 """
 class GlobTool(Tool):
-    spec = ToolSpec("glob", "Find workspace files matching a glob pattern.", {"type": "object", "properties": {"pattern": {"type": "string"}}, "required": ["pattern"]}, "read")
+    spec = ToolSpec("glob", "List workspace file names matching a glob pattern.", {"type": "object", "properties": {"pattern": {"type": "string"}}, "required": ["pattern"]}, "list")
 
     def execute(self, call_id: str, arguments: dict[str, Any], context: ExecutionContext) -> ToolResult:
         try:
             access = file_access_for(context)
             paths: list[str] = []
             size = 0
-            for relative in _search_files(arguments.get("pattern", "**/*"), access):
+            for relative in _search_files(arguments.get("pattern", "**/*"), access, self.spec.action):
                 paths.append(relative)
                 size += len(relative) + 1
                 if len(paths) >= context.max_search_results or size >= context.max_output_chars:
@@ -95,7 +96,7 @@ class GrepTool(Tool):
             access = file_access_for(context)
             matches: list[str] = []
             size = 0
-            for index, relative in enumerate(_search_files(arguments.get("glob", "**/*"), access)):
+            for index, relative in enumerate(_search_files(arguments.get("glob", "**/*"), access, self.spec.action)):
                 if index >= context.max_search_files:
                     return ToolResult(call_id, "\n".join(matches), metadata={"truncated": True})
                 try:
